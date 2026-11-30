@@ -1,5 +1,4 @@
 #pragma once
-
 #include <jni.h>
 
 #ifdef __cplusplus

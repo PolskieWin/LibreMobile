@@ -1,5 +1,4 @@
 #include "libremobile.h"
-
 #include <android/log.h>
 #include <sys/resource.h>
 #include <sys/system_properties.h>
@@ -20,12 +19,18 @@
 
 #define GL_VENDOR   0x1F00
 #define GL_RENDERER 0x1F01
+#define GL_VERSION  0x1F02
+#define GL_EXTENSIONS 0x1F03
+#define GL_NUM_EXTENSIONS 0x821D
+#define GL_SHADING_LANGUAGE_VERSION 0x8B8C
 
 typedef unsigned char GLubyte;
 typedef unsigned int GLenum;
+typedef int GLint;
 typedef const GLubyte* (*PFNGLGETSTRINGPROC)(GLenum);
+typedef const GLubyte* (*PFNGLGETSTRINGIPROC)(GLenum, GLint);
+typedef void (*PFNGLGETINTEGERVPROC)(GLenum, GLint*);
 
-// ADPF function prototypes from libandroid.so (API 33+)
 struct APerformanceHintManager;
 typedef struct APerformanceHintManager APerformanceHintManager;
 struct APerformanceHintSession;
@@ -49,6 +54,8 @@ static pthread_once_t s_init_once = PTHREAD_ONCE_INIT;
 static bool s_libre_mobile_active = false;
 static void* s_current_egl_handle = NULL;
 static PFNGLGETSTRINGPROC s_real_glGetString = NULL;
+static PFNGLGETSTRINGIPROC s_real_glGetStringi = NULL;
+static PFNGLGETINTEGERVPROC s_real_glGetIntegerv = NULL;
 static PFNEGLGETPROCADDRESSPROC s_real_eglGetProcAddress = NULL;
 
 static pfn_APerformanceHint_getManager s_pfn_getManager = NULL;
@@ -61,17 +68,14 @@ static APerformanceHintManager* s_adpf_manager = NULL;
 static APerformanceHintSession* s_adpf_session = NULL;
 static bool s_adpf_session_attempted = false;
 static int32_t s_adpf_session_tid = 0;
-static int64_t s_adpf_target_duration_ns = 16666667LL; // 60 FPS default frame budget
+static int64_t s_adpf_target_duration_ns = 16666667LL;
 static pthread_mutex_t s_adpf_mutex = PTHREAD_MUTEX_INITIALIZER;
 static struct timespec s_last_swap_time = {0, 0};
 
-// Flagship SoC Lookup Table (< 4 KB)
 static const uint16_t s_flagship_soc_ids[] = {
-    // Flagship 8xx & 7+ Gen Series
     339, 356, 361, 362, 367, 393, 400, 415, 439, 456, 457, 459, 482,
     501, 502, 519, 530, 531, 536, 540, 552, 557, 577, 603, 619, 621, 623,
     673, 674, 693, 709, 710,
-    // Mid-range 7xx & 6 Gen 1/3/4 Series (excludes low-end 4xx & 680/685/695)
     475, 499, 506, 507, 537, 538, 546, 591, 592, 608, 609,
     645, 646, 649, 655, 656, 681, 682, 686, 687, 697
 };
@@ -83,10 +87,8 @@ static const uint16_t s_adreno_7xx_8xx_soc_ids[] = {
 static const size_t s_adreno_7xx_8xx_soc_count = sizeof(s_adreno_7xx_8xx_soc_ids) / sizeof(s_adreno_7xx_8xx_soc_ids[0]);
 
 static const char* const s_flagship_platform_names[] = {
-    // Flagships
     "sm8150", "sm8250", "sm8350", "sm8450", "sm8475", "sm8550", "sm8650", "sm8735", "sm8750", "sm8850",
     "sm7475", "sm7675", "kona", "lahaina", "taro", "kalama", "pineapple", "sun", "canoe",
-    // Mid-range 7-series & 6 Gen 1/3/4 (excludes low-end 4xx / 680 / 685 / 695)
     "sm7325", "sm7350", "sm7435", "sm7450", "sm7550", "sm7635", "sm7750",
     "sm6435", "sm6450", "sm6475", "sm6635",
     "yupik", "cedros", "cape", "parrot", "crow", "volcano", "cliffs"
@@ -99,6 +101,40 @@ static const char* const s_adreno_7xx_8xx_names[] = {
     "taro", "cape", "kalama", "pineapple", "sun", "canoe", "volcano", "cliffs"
 };
 static const size_t s_adreno_7xx_8xx_name_count = sizeof(s_adreno_7xx_8xx_names) / sizeof(s_adreno_7xx_8xx_names[0]);
+
+static const char* const s_required_mod_exts[] = {
+    "GL_EXT_texture_filter_anisotropic",
+    "GL_ARB_buffer_storage",
+    "GL_ARB_clip_control",
+    "GL_ARB_shader_draw_parameters",
+    "GL_ARB_direct_state_access",
+    "GL_ARB_vertex_attrib_binding",
+    "GL_ARB_multi_bind",
+    "GL_ARB_gpu_shader5",
+    "GL_EXT_clip_cull_distance",
+    "GL_ARB_shader_storage_buffer_object",
+    "GL_ARB_compute_shader",
+    "GL_ARB_explicit_uniform_location",
+    "GL_ARB_multi_draw_indirect",
+    "GL_ARB_texture_query_levels",
+    "GL_ARB_conservative_depth",
+    "GL_ARB_shader_image_load_store",
+    "GL_ARB_shading_language_include",
+    "GL_ARB_polygon_offset_clamp",
+    "GL_ARB_texture_storage",
+    "GL_ARB_arrays_of_arrays",
+    "GL_ARB_clear_texture",
+    "GL_KHR_debug",
+    "GL_ARB_uniform_buffer_object",
+    "GL_ARB_framebuffer_object",
+    "GL_ARB_vertex_array_object",
+    "GL_ARB_map_buffer_range",
+    "GL_ARB_sync",
+    "GL_ARB_texture_buffer_object",
+    "GL_ARB_copy_image",
+    "GL_ARB_invalidate_subdata"
+};
+static const size_t s_required_mod_ext_count = sizeof(s_required_mod_exts) / sizeof(s_required_mod_exts[0]);
 
 static bool id_in_array(uint16_t id, const uint16_t* arr, size_t count) {
     for (size_t i = 0; i < count; i++) {
@@ -219,6 +255,14 @@ static void refresh_egl_handles() {
         if (glgs && glgs != (PFNGLGETSTRINGPROC)&glGetString && glgs != (PFNGLGETSTRINGPROC)&libre_glGetString) {
             s_real_glGetString = glgs;
         }
+        PFNGLGETSTRINGIPROC glgsi = (PFNGLGETSTRINGIPROC)dlsym(handle, "glGetStringi");
+        if (glgsi) {
+            s_real_glGetStringi = glgsi;
+        }
+        PFNGLGETINTEGERVPROC glgi = (PFNGLGETINTEGERVPROC)dlsym(handle, "glGetIntegerv");
+        if (glgi) {
+            s_real_glGetIntegerv = glgi;
+        }
     }
 }
 
@@ -261,12 +305,48 @@ static void init_libremobile_pointers_internal() {
             s_real_glGetString = next_glgs;
         }
     }
+    if (!s_real_glGetStringi && s_real_eglGetProcAddress) {
+        s_real_glGetStringi = (PFNGLGETSTRINGIPROC)s_real_eglGetProcAddress("glGetStringi");
+    }
+    if (!s_real_glGetStringi) {
+        s_real_glGetStringi = (PFNGLGETSTRINGIPROC)dlsym(RTLD_NEXT, "glGetStringi");
+    }
+    if (!s_real_glGetIntegerv && s_real_eglGetProcAddress) {
+        s_real_glGetIntegerv = (PFNGLGETINTEGERVPROC)s_real_eglGetProcAddress("glGetIntegerv");
+    }
+    if (!s_real_glGetIntegerv) {
+        s_real_glGetIntegerv = (PFNGLGETINTEGERVPROC)dlsym(RTLD_NEXT, "glGetIntegerv");
+    }
 
     init_adpf();
 }
 
 static inline void ensure_initialized() {
     pthread_once(&s_init_once, init_libremobile_pointers_internal);
+}
+
+static char* build_merged_extensions_string(const char* base_exts) {
+    size_t base_len = base_exts ? strlen(base_exts) : 0;
+    size_t extra_len = 0;
+    for (size_t i = 0; i < s_required_mod_ext_count; i++) {
+        if (!base_exts || strstr(base_exts, s_required_mod_exts[i]) == NULL) {
+            extra_len += strlen(s_required_mod_exts[i]) + 1;
+        }
+    }
+    char* out = (char*)malloc(base_len + extra_len + 2);
+    if (!out) return NULL;
+    out[0] = '\0';
+    if (base_len > 0) {
+        memcpy(out, base_exts, base_len);
+        out[base_len] = '\0';
+    }
+    for (size_t i = 0; i < s_required_mod_ext_count; i++) {
+        if (!base_exts || strstr(base_exts, s_required_mod_exts[i]) == NULL) {
+            if (out[0] != '\0') strcat(out, " ");
+            strcat(out, s_required_mod_exts[i]);
+        }
+    }
+    return out;
 }
 
 extern "C" __attribute__((visibility("default")))
@@ -285,6 +365,7 @@ const unsigned char* libre_glGetString(unsigned int name) {
         static const unsigned char s_libre_mobile_renderer[] = "Libre Mobile 2.20";
         return s_libre_mobile_renderer;
     }
+
     if (!s_real_glGetString) {
         void* gl_handle = dlopen("libGL.so", RTLD_NOLOAD);
         if (!gl_handle) gl_handle = dlopen("libGL.so.1", RTLD_NOLOAD);
@@ -302,26 +383,74 @@ const unsigned char* libre_glGetString(unsigned int name) {
             s_real_glGetString = NULL;
         }
     }
+
+    if (name == GL_EXTENSIONS) {
+        static char* s_cached_ext_str = NULL;
+        if (!s_cached_ext_str) {
+            const char* raw = s_real_glGetString ? (const char*)s_real_glGetString(GL_EXTENSIONS) : NULL;
+            s_cached_ext_str = build_merged_extensions_string(raw);
+        }
+        if (s_cached_ext_str) return (const unsigned char*)s_cached_ext_str;
+    }
+
     if (s_real_glGetString) {
         const unsigned char* str = s_real_glGetString(name);
         if (str != NULL) return str;
     }
-    // Safe fallbacks to prevent crashes in Minecraft 26.4 / LWJGL
-    if (name == 0x1F00 /* GL_VENDOR */) {
+
+    if (name == GL_VENDOR) {
         static const unsigned char s_fallback_vendor[] = "Libre Launcher";
         return s_fallback_vendor;
-    } else if (name == 0x1F01 /* GL_RENDERER */) {
+    } else if (name == GL_RENDERER) {
         static const unsigned char s_fallback_renderer[] = "Libre Mobile 2.20";
         return s_fallback_renderer;
-    } else if (name == 0x1F02 /* GL_VERSION */) {
+    } else if (name == GL_VERSION) {
         static const unsigned char s_fallback_version[] = "4.6.0 Libre Mobile 2.20";
         return s_fallback_version;
-    } else if (name == 0x8B8C /* GL_SHADING_LANGUAGE_VERSION */) {
+    } else if (name == GL_SHADING_LANGUAGE_VERSION) {
         static const unsigned char s_fallback_glsl[] = "4.60 Libre Mobile 2.20";
         return s_fallback_glsl;
     }
     static const unsigned char s_empty_str[] = "";
     return s_empty_str;
+}
+
+extern "C" __attribute__((visibility("default")))
+const unsigned char* libre_glGetStringi(unsigned int name, int index) {
+    ensure_initialized();
+    refresh_egl_handles();
+    if (name == GL_EXTENSIONS && index >= 0) {
+        GLint real_count = 0;
+        if (s_real_glGetIntegerv) {
+            s_real_glGetIntegerv(GL_NUM_EXTENSIONS, &real_count);
+        }
+        if (s_real_glGetStringi && index < real_count) {
+            return s_real_glGetStringi(name, index);
+        }
+        size_t extra_idx = (size_t)(index - (real_count > 0 ? real_count : 0));
+        if (extra_idx < s_required_mod_ext_count) {
+            return (const unsigned char*)s_required_mod_exts[extra_idx];
+        }
+    }
+    if (s_real_glGetStringi) {
+        return s_real_glGetStringi(name, index);
+    }
+    static const unsigned char s_empty[] = "";
+    return s_empty;
+}
+
+extern "C" __attribute__((visibility("default")))
+void libre_glGetIntegerv(unsigned int pname, int* params) {
+    ensure_initialized();
+    refresh_egl_handles();
+    if (s_real_glGetIntegerv) {
+        s_real_glGetIntegerv(pname, params);
+    }
+    if (pname == GL_NUM_EXTENSIONS && params) {
+        if (*params < (int)s_required_mod_ext_count) {
+            *params += (int)s_required_mod_ext_count;
+        }
+    }
 }
 
 extern "C" __attribute__((visibility("default")))
@@ -353,17 +482,17 @@ void libre_adpf_report_swap() {
         if (dur > 1000000LL && dur < 100000000LL) {
             int64_t new_target = s_adpf_target_duration_ns;
             if (dur <= 4200000LL) {
-                new_target = 4166666LL; // 240 FPS
+                new_target = 4166666LL;
             } else if (dur <= 6200000LL) {
-                new_target = 6060606LL; // 165 FPS
+                new_target = 6060606LL;
             } else if (dur <= 7200000LL) {
-                new_target = 6944444LL; // 144 FPS
+                new_target = 6944444LL;
             } else if (dur <= 9000000LL) {
-                new_target = 8333333LL; // 120 FPS
+                new_target = 8333333LL;
             } else if (dur <= 18000000LL) {
-                new_target = 16666667LL; // 60 FPS
+                new_target = 16666667LL;
             } else if (dur <= 36000000LL) {
-                new_target = 33333333LL; // 30 FPS
+                new_target = 33333333LL;
             }
             if (new_target != s_adpf_target_duration_ns && s_pfn_updateTargetWorkDuration) {
                 s_adpf_target_duration_ns = new_target;
@@ -385,6 +514,12 @@ void* libre_eglGetProcAddress(const char* procname) {
 
     if (strcmp(procname, "glGetString") == 0) {
         return (void*)&libre_glGetString;
+    }
+    if (strcmp(procname, "glGetStringi") == 0) {
+        return (void*)&libre_glGetStringi;
+    }
+    if (strcmp(procname, "glGetIntegerv") == 0) {
+        return (void*)&libre_glGetIntegerv;
     }
     if (strcmp(procname, "eglSwapBuffers") == 0) {
         return (void*)&eglSwapBuffers;
@@ -433,6 +568,12 @@ static void apply_common_mobile_optimizations() {
     setenv("MESA_VK_WSI_PRESENT_MODE", "mailbox", 1);
     setenv("ZINK_DESCRIPTORS", "auto", 1);
 
+    setenv("LIBRE_MOD_COMPAT_SOAK_DRAIN", "1", 1);
+    setenv("LIBRE_MOD_COMPAT_VOXY_LOD", "1", 1);
+    setenv("LIBRE_MOD_COMPAT_DH_LOD", "1", 1);
+    setenv("LIBRE_MOD_COMPAT_FLASHBACK", "1", 1);
+    setenv("LIBRE_MOD_COMPAT_E4MC", "1", 1);
+
     setenv("MESA_EXTENSION_OVERRIDE",
            "+GL_EXT_texture_filter_anisotropic "
            "+GL_ARB_buffer_storage "
@@ -454,7 +595,8 @@ static void apply_common_mobile_optimizations() {
            "+GL_ARB_polygon_offset_clamp "
            "+GL_ARB_texture_storage "
            "+GL_ARB_arrays_of_arrays "
-           "+GL_ARB_clear_texture", 1);
+           "+GL_ARB_clear_texture "
+           "+GL_KHR_debug", 1);
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
@@ -479,7 +621,6 @@ Java_git_artdeell_mojo_game_renderer_impl_LibreMobileRenderSpec_nativeSetupMobil
     if (isAdreno) {
         bool isFlagship = detect_is_flagship_adreno();
         bool is7xx8xx = detect_is_adreno_7xx_8xx();
-
         if (isFlagship) {
             LOGI("Configuring Flagship Tuned Turnip profile (7xx/8xx=%d)", is7xx8xx);
             setenv("MESA_VK_WSI_PRESENT_MODE", "mailbox", 1);
