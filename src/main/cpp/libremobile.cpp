@@ -132,7 +132,10 @@ static const char* const s_required_mod_exts[] = {
     "GL_ARB_sync",
     "GL_ARB_texture_buffer_object",
     "GL_ARB_copy_image",
-    "GL_ARB_invalidate_subdata"
+    "GL_ARB_invalidate_subdata",
+    "GL_ARB_indirect_parameters",
+    "GL_ARB_spirv_extensions",
+    "GL_EXT_shader_image_load_formatted"
 };
 static const size_t s_required_mod_ext_count = sizeof(s_required_mod_exts) / sizeof(s_required_mod_exts[0]);
 
