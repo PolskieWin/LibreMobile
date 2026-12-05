@@ -909,7 +909,7 @@ __eglMustCastToProperFunctionPointerType eglGetProcAddress(const char* procname)
 extern "C" __attribute__((visibility("default")))
 void libre_trim_memory(int level) {
     (void)level;
-#ifdef M_PURGE
+#if defined(__BIONIC__) && defined(M_PURGE)
     mallopt(M_PURGE, 0);
 #endif
 }
@@ -933,7 +933,7 @@ static void apply_fd_and_memory_optimizations(void) {
 
     /* Limit allocator arenas and encourage timely page decay for FerriteCore/ModernFix/LOD packs */
     setenv("MALLOC_ARENA_MAX", "2", 0);
-#ifdef M_DECAY_TIME
+#if defined(__BIONIC__) && defined(M_DECAY_TIME)
     mallopt(M_DECAY_TIME, 1);
 #endif
 }
