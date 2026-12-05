@@ -1,0 +1,44 @@
+cmake_minimum_required(VERSION 3.22.1)
+
+project(LibreMobile LANGUAGES C CXX)
+
+add_library(remobile SHARED
+    src/main/cpp/libremobile.cpp
+)
+
+set_target_properties(remobile PROPERTIES
+    OUTPUT_NAME "remobile"
+    CXX_STANDARD 17
+    CXX_STANDARD_REQUIRED ON
+)
+
+target_include_directories(remobile PRIVATE
+    src/main/cpp
+)
+
+target_compile_options(remobile PRIVATE
+    -Wall
+    -Wextra
+    -Oz
+    -flto
+    -ffunction-sections
+    -fdata-sections
+    -fvisibility=hidden
+    -fvisibility-inlines-hidden
+    -fno-rtti
+    -fno-exceptions
+)
+
+target_link_options(remobile PRIVATE
+    -flto
+    -Wl,--gc-sections
+    -Wl,--strip-all
+    -Wl,--no-undefined
+    -Wl,-soname,libremobile.so
+)
+
+target_link_libraries(remobile PRIVATE
+    log
+    dl
+    android
+)

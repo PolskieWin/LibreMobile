@@ -1,0 +1,64 @@
+name: Build LibreMobile
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Locate Android NDK and CMake
+        id: ndk
+        run: |
+          NDK_PATH="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
+          if [ -z "$NDK_PATH" ] || [ ! -d "$NDK_PATH" ]; then
+            NDK_PATH=$(find /usr/local/lib/android/sdk/ndk -maxdepth 1 -mindepth 1 | sort -V | tail -n 1)
+          fi
+          if [ -z "$NDK_PATH" ] || [ ! -d "$NDK_PATH" ]; then
+            echo "Android NDK not found!"
+            exit 1
+          fi
+          echo "NDK_PATH=$NDK_PATH" >> "$GITHUB_ENV"
+
+          CMAKE_BIN=$(command -v cmake || find /usr/local/lib/android/sdk/cmake -name cmake -type f | head -n 1)
+          NINJA_BIN=$(command -v ninja || find /usr/local/lib/android/sdk/cmake -name ninja -type f | head -n 1)
+          echo "CMAKE_BIN=$CMAKE_BIN" >> "$GITHUB_ENV"
+          echo "NINJA_BIN=$NINJA_BIN" >> "$GITHUB_ENV"
+          echo "Using NDK: $NDK_PATH"
+          echo "Using CMake: $CMAKE_BIN"
+
+      - name: Build arm64-v8a libremobile.so
+        run: |
+          "$CMAKE_BIN" -S . -B build-arm64 \
+            -DCMAKE_TOOLCHAIN_FILE="$NDK_PATH/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-24 \
+            -DCMAKE_BUILD_TYPE=Release \
+            ${NINJA_BIN:+-G Ninja -DCMAKE_MAKE_PROGRAM="$NINJA_BIN"}
+          "$CMAKE_BIN" --build build-arm64 -j$(nproc)
+          mkdir -p out/arm64-v8a
+          cp build-arm64/libremobile.so out/arm64-v8a/libremobile.so
+
+      - name: Inspect ELF symbols and dependencies
+        run: |
+          LLVM_READELF=$(find "$NDK_PATH/toolchains/llvm/prebuilt" -name llvm-readelf | head -n 1)
+          LLVM_NM=$(find "$NDK_PATH/toolchains/llvm/prebuilt" -name llvm-nm | head -n 1)
+          if [ -n "$LLVM_READELF" ]; then
+            "$LLVM_READELF" -d out/arm64-v8a/libremobile.so
+          fi
+          if [ -n "$LLVM_NM" ]; then
+            "$LLVM_NM" -D --defined-only out/arm64-v8a/libremobile.so
+          fi
+          sha256sum out/arm64-v8a/libremobile.so
+
+      - name: Upload libremobile.so artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: libremobile-arm64-v8a
+          path: out/arm64-v8a/libremobile.so
+          if-no-files-found: error
