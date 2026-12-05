@@ -1,0 +1,17 @@
+#include "libremobile.h"
+#include <android/log.h>
+#include <sys/resource.h>
+#include <sys/syscall.h>
+#include <sys/system_properties.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <malloc.h>
+#include <sched.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <dlfcn.h>
+#include <stdint.h>
+#include <pthread.h>
+#include <time.h>
+#include <EGL/egl.h>
