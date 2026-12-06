@@ -28,20 +28,19 @@ if [ ! -f "$ANDROID_JAR" ]; then
     exit 1
 fi
 
+rm -rf "$WORK_DIR"
+mkdir -p "$WORK_DIR/res_compiled" "$WORK_DIR/gen" "$WORK_DIR/classes" "$WORK_DIR/dex" "$WORK_DIR/apk_root/lib/arm64-v8a" "$OUT_DIR"
+
 KEYSTORE="${KEYSTORE:-$HOME/.android/libre-plugin-debug.keystore}"
 KS_ALIAS="${KS_ALIAS:-androiddebugkey}"
 KS_PASS="${KS_PASS:-android}"
 if [ ! -f "$KEYSTORE" ]; then
-    mkdir -p "$WORK_DIR"
     KEYSTORE="$WORK_DIR/debug.keystore"
-    keytool -genkeypair -v -keystore "$KEYSTORE" \
+    keytool -genkeypair -keystore "$KEYSTORE" \
         -storepass "$KS_PASS" -keypass "$KS_PASS" -alias "$KS_ALIAS" \
         -keyalg RSA -keysize 2048 -validity 10000 \
-        -dname "CN=LibreMobile, OU=Libre, O=LibreMobile, C=PL" >/dev/null 2>&1
+        -dname "CN=LibreMobile, OU=Libre, O=LibreMobile, C=PL"
 fi
-
-rm -rf "$WORK_DIR"
-mkdir -p "$WORK_DIR/res_compiled" "$WORK_DIR/gen" "$WORK_DIR/classes" "$WORK_DIR/dex" "$WORK_DIR/apk_root/lib/arm64-v8a" "$OUT_DIR"
 
 aapt2 compile --dir "$ROOT_DIR/src/main/res" -o "$WORK_DIR/res_compiled"
 aapt2 link \
@@ -52,7 +51,7 @@ aapt2 link \
     -R "$WORK_DIR/res_compiled"/*.flat \
     --auto-add-overlay
 
-javac -source 8 -target 8 -classpath "$ANDROID_JAR" -d "$WORK_DIR/classes" \
+javac -Xlint:-options -source 8 -target 8 -classpath "$ANDROID_JAR" -d "$WORK_DIR/classes" \
     "$WORK_DIR/gen/org/libre/mobile/renderer/R.java" \
     "$ROOT_DIR/src/main/java/org/libre/mobile/renderer/PluginMainActivity.java"
 
@@ -71,7 +70,7 @@ cp "$SO_PATH" "$WORK_DIR/apk_root/lib/arm64-v8a/libremobile.so"
 
 zipalign -p -f 4 "$WORK_DIR/packaged_unaligned.apk" "$WORK_DIR/aligned.apk"
 
-FINAL_APK="$OUT_DIR/LibreMobilePlugin-v2.50-arm64-v8a.apk"
+FINAL_APK="$OUT_DIR/LibreMobilePlugin-v2.60-arm64-v8a.apk"
 apksigner sign \
     --ks "$KEYSTORE" \
     --ks-key-alias "$KS_ALIAS" \

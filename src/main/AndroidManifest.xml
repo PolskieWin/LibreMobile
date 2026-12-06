@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="org.libre.mobile.renderer"
-    android:versionCode="250"
-    android:versionName="2.50">
+    android:versionCode="260"
+    android:versionName="2.60">
 
     <uses-sdk
         android:minSdkVersion="24"
@@ -31,7 +31,7 @@
             android:value="libre_mobile:libremobile.so:libremobile.so" />
         <meta-data
             android:name="des"
-            android:value="Libre Mobile Universal Engine v2.50" />
+            android:value="Libre Mobile Universal Engine v2.60" />
         <meta-data
             android:name="pojavEnv"
             android:value="LIBRE_MOBILE_ACTIVE=1:MESA_LOADER_DRIVER_OVERRIDE=zink:MESA_GLSL_VERSION_OVERRIDE=460:MESA_GL_VERSION_OVERRIDE=4.6:allow_higher_compat_version=true:allow_glsl_extension_directive_midshader=true:glsl_zero_init=false:mesa_glthread=false:vblank_mode=0:LIBRE_UNCAPPED_FPS=1:MESA_VK_WSI_PRESENT_MODE=mailbox:ZINK_DESCRIPTORS=auto:LIBRE_MOD_COMPAT_SOAK_DRAIN=1:LIBRE_MOD_COMPAT_VOXY_LOD=1:LIBRE_MOD_COMPAT_DH_LOD=1:LIBRE_MOD_COMPAT_FLASHBACK=1:LIBRE_MOD_COMPAT_E4MC=1:LIBRE_MOD_COMPAT_IMMEDIATELYFAST=1:LIBRE_MOD_COMPAT_IRIS=1:LIBRE_MOD_COMPAT_C2ME=1:LIBRE_MOD_COMPAT_ENTITYCULLING=1:LIBRE_MOD_COMPAT_MODERNFIX=1:LIBRE_MOD_COMPAT_SKINLAYERS3D=1" />

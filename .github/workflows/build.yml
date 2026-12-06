@@ -12,7 +12,7 @@ on:
         type: boolean
         default: false
       release_tag:
-        description: 'Tag name if manually creating a release (e.g. v2.50)'
+        description: 'Tag name if manually creating a release (e.g. v2.60)'
         type: string
         default: ''
 
@@ -77,7 +77,7 @@ jobs:
           name: libremobile-arm64-v8a
           path: |
             out/arm64-v8a/libremobile.so
-            out/LibreMobilePlugin-v2.50-arm64-v8a.apk
+            out/LibreMobilePlugin-v2.60-arm64-v8a.apk
           if-no-files-found: error
 
       - name: Publish GitHub Release on tag push
@@ -87,7 +87,7 @@ jobs:
           tag_name: ${{ inputs.release_tag != '' && inputs.release_tag || github.ref_name }}
           name: LibreMobile ${{ inputs.release_tag != '' && inputs.release_tag || github.ref_name }}
           body: |
-            Native build (`libremobile.so`) and LibreLauncher renderer plugin APK (`LibreMobilePlugin-v2.50-arm64-v8a.apk`) for Android `arm64-v8a`.
+            Native build (`libremobile.so`) and LibreLauncher renderer plugin APK (`LibreMobilePlugin-v2.60-arm64-v8a.apk`) for Android `arm64-v8a`.
 
             - **Native Mod Inspection & Fast-Path Routing:** Pre-init `mods/` scanning via `dirent.h` + `zlib` ZIP/JSON/TOML parsing (`fabric.mod.json`, `quilt.mod.json`, `mods.toml`, and manifestless filename fallback) into `uint32_t active_perf_mods` (`MOD_VULKANMOD`, `MOD_SODIUM`, `MOD_LITHIUM`, `MOD_FERRITECORE`, `MOD_IMMEDIATELYFAST`, `MOD_IRIS`, `MOD_C2ME`, `MOD_ENTITYCULLING`, `MOD_MODERNFIX`, `MOD_FLASHBACK`, `MOD_VOXY`, `MOD_SKINLAYERS3D`, `MOD_E4MC`) with VulkanMod+Sodium and Vulkan+Iris conflict guards.
             - **VulkanMod Vulkan 1.4 Native Fast-Path & Interop:** Zero-overhead GL/EGL/ANGLE/MobileGlues/Zink bypass, direct `dlopen` ICD/loader proc dispatch (`vkGetInstanceProcAddr` / `vkGetDeviceProcAddr`), `VK_API_VERSION_1_4` negotiation with `vkEnumerateInstanceVersion` fallback, Vulkan 1.4 feature probing, `ANativeWindow` `VkAndroidSurfaceCreateInfoKHR` attachment, low-latency `MAILBOX`/`IMMEDIATE` present modes, `VK_IMAGE_USAGE_TRANSFER_SRC_BIT` for Flashback, and `VK_KHR_external_memory_fd` / `VK_KHR_external_semaphore_fd` interop for Voxy.
@@ -95,4 +95,4 @@ jobs:
             - **big.LITTLE Affinity, Off-Heap LMK Guard & e4mc Sockets:** Prime/Performance vs Efficiency/Mid core routing (`C2ME` / `e4mc` on Efficiency/Mid; Render / `Lithium` / `EntityCulling` on Prime/Performance), page-aligned `mmap` + `MADV_HUGEPAGE` / `MADV_WILLNEED` / `MADV_DONTNEED`, `mallopt` memory purge, and `SO_SNDBUF`/`SO_RCVBUF`/`TCP_NODELAY` socket tuning.
           files: |
             out/arm64-v8a/libremobile.so
-            out/LibreMobilePlugin-v2.50-arm64-v8a.apk
+            out/LibreMobilePlugin-v2.60-arm64-v8a.apk

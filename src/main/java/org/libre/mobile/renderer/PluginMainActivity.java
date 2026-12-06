@@ -9,7 +9,7 @@ public class PluginMainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         TextView tv = new TextView(this);
-        tv.setText("Libre Mobile Universal Engine v2.50 (org.libre.mobile.renderer) installed.");
+        tv.setText("Libre Mobile Universal Engine v2.60 (org.libre.mobile.renderer) installed.");
         setContentView(tv);
     }
 }

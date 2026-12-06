@@ -1,8 +1,8 @@
 # LibreMobile
 
-Private repository for LibreMobile native builds (`libremobile.so` and LibreLauncher plugin APK `LibreMobilePlugin-v2.50-arm64-v8a.apk` for Android `arm64-v8a`).
+Private repository for LibreMobile native builds (`libremobile.so` and LibreLauncher plugin APK `LibreMobilePlugin-v2.60-arm64-v8a.apk` for Android `arm64-v8a`).
 
-## Features (v2.50)
+## Features (v2.60)
 - **LibreLauncher Plugin APK**: Packages `org.libre.mobile.renderer` with `fclPlugin` / `zalithRendererPlugin` metadata (`renderer="libre_mobile:libremobile.so:libremobile.so"`, `extractNativeLibs="true"`) and lazy EGL forwarding so LibreLauncher detects, lists, and executes LibreMobile as an installable renderer plugin.
 - **Native Mod Inspection & Fast-Path Routing**: Pre-initialization `mods/` scanning via `dirent.h` and `zlib` ZIP manifest parsing (`fabric.mod.json`, `quilt.mod.json`, `mods.toml`, and filename fallback) into `uint32_t active_perf_mods` (`MOD_VULKANMOD`, `MOD_SODIUM`, `MOD_LITHIUM`, `MOD_FERRITECORE`, `MOD_IMMEDIATELYFAST`, `MOD_IRIS`, `MOD_C2ME`, `MOD_ENTITYCULLING`, `MOD_MODERNFIX`, `MOD_FLASHBACK`, `MOD_VOXY`, `MOD_SKINLAYERS3D`, `MOD_E4MC`) with conflict guards for `VulkanMod + Sodium` and `VulkanMod/Vulkan + Iris`.
 - **VulkanMod Vulkan 1.4 Native Fast-Path & Interop**: Zero-overhead bypass of EGL/GLES/ANGLE/MobileGlues/Zink layers, direct `dlopen` ICD/driver proc exposure (`vkGetInstanceProcAddr` / `vkGetDeviceProcAddr`), `VK_API_VERSION_1_4` negotiation with `vkEnumerateInstanceVersion` fallback, Vulkan 1.4 feature probing, `ANativeWindow` `VkAndroidSurfaceCreateInfoKHR` attachment, low-latency `MAILBOX`/`IMMEDIATE` present modes, `VK_IMAGE_USAGE_TRANSFER_SRC_BIT` for Flashback, and `VK_KHR_external_memory_fd` / `VK_KHR_external_semaphore_fd` interop for Voxy.

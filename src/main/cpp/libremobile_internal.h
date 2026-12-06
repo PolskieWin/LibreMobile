@@ -6,7 +6,7 @@
 #include <stdint.h>
 
 #define LIBRE_TAG "LibreMobile"
-#define LIBRE_MOBILE_VERSION_STR "2.50"
+#define LIBRE_MOBILE_VERSION_STR "2.60"
 
 #define LOGI(fmt, ...) __android_log_print(ANDROID_LOG_INFO, LIBRE_TAG, "[LibreMobile] " fmt, ##__VA_ARGS__)
 #define LOGW(fmt, ...) __android_log_print(ANDROID_LOG_WARN, LIBRE_TAG, "[LibreMobile] " fmt, ##__VA_ARGS__)
