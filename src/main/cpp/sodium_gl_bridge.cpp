@@ -1,0 +1,1400 @@
+#include "libremobile_internal.h"
+
+#include <EGL/egl.h>
+#include <dlfcn.h>
+#include <limits.h>
+#include <pthread.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+
+namespace libre {
+
+namespace {
+
+constexpr unsigned int kGlVendor = 0x1F00;
+constexpr unsigned int kGlRenderer = 0x1F01;
+constexpr unsigned int kGlVersion = 0x1F02;
+constexpr unsigned int kGlExtensions = 0x1F03;
+constexpr unsigned int kGlNumExtensions = 0x821D;
+constexpr unsigned int kGlShadingLanguageVersion = 0x8B8C;
+constexpr unsigned int kGlPackAlignment = 0x0D05;
+constexpr unsigned int kGlMaxDrawBuffers = 0x8824;
+constexpr unsigned int kGlMaxColorAttachments = 0x8CDF;
+
+constexpr unsigned int kGlMapReadBit = 0x0001;
+constexpr unsigned int kGlMapWriteBit = 0x0002;
+constexpr unsigned int kGlMapFlushExplicitBit = 0x0010;
+constexpr unsigned int kGlMapPersistentBit = 0x0040;
+constexpr unsigned int kGlMapCoherentBit = 0x0080;
+
+constexpr ptrdiff_t kDrawElementsIndirectCmdSize = 20;
+constexpr ptrdiff_t kDrawArraysIndirectCmdSize = 16;
+
+using GLubyte = unsigned char;
+using GLenum = unsigned int;
+using GLint = int;
+using GLuint = unsigned int;
+using GLsizei = int;
+using GLbitfield = unsigned int;
+
+using PFNGLGETSTRINGPROC = const GLubyte* (*)(GLenum);
+using PFNGLGETSTRINGIPROC = const GLubyte* (*)(GLenum, GLint);
+using PFNGLGETINTEGERVPROC = void (*)(GLenum, GLint*);
+using PFNGLBUFFERSTORAGEPROC = void (*)(GLenum, ptrdiff_t, const void*, GLbitfield);
+using PFNGLNAMEDBUFFERSTORAGEPROC = void (*)(GLuint, ptrdiff_t, const void*, GLbitfield);
+using PFNGLBUFFERDATAPROC = void (*)(GLenum, ptrdiff_t, const void*, GLenum);
+using PFNGLMAPBUFFERRANGEPROC = void* (*)(GLenum, ptrdiff_t, ptrdiff_t, GLbitfield);
+using PFNGLFLUSHMAPPEDBUFFERRANGEPROC = void (*)(GLenum, ptrdiff_t, ptrdiff_t);
+using PFNGLMULTIDRAWELEMENTSINDIRECTPROC = void (*)(GLenum, GLenum, const void*, GLsizei, GLsizei);
+using PFNGLMULTIDRAWARRAYSINDIRECTPROC = void (*)(GLenum, const void*, GLsizei, GLsizei);
+using PFNGLDRAWELEMENTSINDIRECTPROC = void (*)(GLenum, GLenum, const void*);
+using PFNGLDRAWARRAYSINDIRECTPROC = void (*)(GLenum, const void*);
+using PFNGLFLUSHPROC = void (*)(void);
+using PFNGLFINISHPROC = void (*)(void);
+using PFNGLREADPIXELSPROC = void (*)(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void*);
+using PFNGLPIXELSTOREIPROC = void (*)(GLenum, GLint);
+
+using PFNEGLGETDISPLAYPROC = EGLDisplay (*)(EGLNativeDisplayType);
+using PFNEGLGETPLATFORMDISPLAYPROC = EGLDisplay (*)(EGLenum, void*, const EGLAttrib*);
+using PFNEGLINITIALIZEPROC = EGLBoolean (*)(EGLDisplay, EGLint*, EGLint*);
+using PFNEGLTERMINATEPROC = EGLBoolean (*)(EGLDisplay);
+using PFNEGLQUERYSTRINGPROC = const char* (*)(EGLDisplay, EGLint);
+using PFNEGLGETCONFIGSPROC = EGLBoolean (*)(EGLDisplay, EGLConfig*, EGLint, EGLint*);
+using PFNEGLCHOOSECONFIGPROC = EGLBoolean (*)(EGLDisplay, const EGLint*, EGLConfig*, EGLint, EGLint*);
+using PFNEGLGETCONFIGATTRIBPROC = EGLBoolean (*)(EGLDisplay, EGLConfig, EGLint, EGLint*);
+using PFNEGLCREATEWINDOWSURFACEPROC = EGLSurface (*)(EGLDisplay, EGLConfig, EGLNativeWindowType, const EGLint*);
+using PFNEGLCREATEPLATFORMWINDOWSURFACEPROC = EGLSurface (*)(EGLDisplay, EGLConfig, void*, const EGLAttrib*);
+using PFNEGLCREATEPBUFFERSURFACEPROC = EGLSurface (*)(EGLDisplay, EGLConfig, const EGLint*);
+using PFNEGLDESTROYSURFACEPROC = EGLBoolean (*)(EGLDisplay, EGLSurface);
+using PFNEGLQUERYSURFACEPROC = EGLBoolean (*)(EGLDisplay, EGLSurface, EGLint, EGLint*);
+using PFNEGLBINDAPIPROC = EGLBoolean (*)(EGLenum);
+using PFNEGLQUERYAPIPROC = EGLenum (*)(void);
+using PFNEGLWAITCLIENTPROC = EGLBoolean (*)(void);
+using PFNEGLWAITGLPROC = EGLBoolean (*)(void);
+using PFNEGLWAITNATIVEPROC = EGLBoolean (*)(EGLint);
+using PFNEGLCREATECONTEXTPROC = EGLContext (*)(EGLDisplay, EGLConfig, EGLContext, const EGLint*);
+using PFNEGLDESTROYCONTEXTPROC = EGLBoolean (*)(EGLDisplay, EGLContext);
+using PFNEGLMAKECURRENTPROC = EGLBoolean (*)(EGLDisplay, EGLSurface, EGLSurface, EGLContext);
+using PFNEGLGETCURRENTCONTEXTPROC = EGLContext (*)(void);
+using PFNEGLGETCURRENTDISPLAYPROC = EGLDisplay (*)(void);
+using PFNEGLGETCURRENTSURFACEPROC = EGLSurface (*)(EGLint);
+using PFNEGLQUERYCONTEXTPROC = EGLBoolean (*)(EGLDisplay, EGLContext, EGLint, EGLint*);
+using PFNEGLSWAPBUFFERSPROC = EGLBoolean (*)(EGLDisplay, EGLSurface);
+using PFNEGLSWAPINTERVALPROC = EGLBoolean (*)(EGLDisplay, EGLint);
+using PFNEGLGETERRORPROC = EGLint (*)(void);
+using PFNEGLRELEASETHREADPROC = EGLBoolean (*)(void);
+
+pthread_once_t g_gl_init_once = PTHREAD_ONCE_INIT;
+pthread_mutex_t g_ext_mutex = PTHREAD_MUTEX_INITIALIZER;
+pthread_mutex_t g_proc_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+bool g_libre_mobile_active = false;
+void* g_current_egl_handle = nullptr;
+
+PFNGLGETSTRINGPROC g_real_glGetString = nullptr;
+PFNGLGETSTRINGIPROC g_real_glGetStringi = nullptr;
+PFNGLGETINTEGERVPROC g_real_glGetIntegerv = nullptr;
+PFNEGLGETPROCADDRESSPROC g_real_eglGetProcAddress = nullptr;
+PFNEGLSWAPBUFFERSPROC g_real_eglSwapBuffers = nullptr;
+PFNEGLSWAPINTERVALPROC g_real_eglSwapInterval = nullptr;
+
+PFNGLBUFFERSTORAGEPROC g_real_glBufferStorage = nullptr;
+PFNGLBUFFERSTORAGEPROC g_real_glBufferStorageEXT = nullptr;
+PFNGLNAMEDBUFFERSTORAGEPROC g_real_glNamedBufferStorage = nullptr;
+PFNGLBUFFERDATAPROC g_real_glBufferData = nullptr;
+PFNGLMAPBUFFERRANGEPROC g_real_glMapBufferRange = nullptr;
+PFNGLFLUSHMAPPEDBUFFERRANGEPROC g_real_glFlushMappedBufferRange = nullptr;
+PFNGLMULTIDRAWELEMENTSINDIRECTPROC g_real_glMultiDrawElementsIndirect = nullptr;
+PFNGLMULTIDRAWARRAYSINDIRECTPROC g_real_glMultiDrawArraysIndirect = nullptr;
+PFNGLDRAWELEMENTSINDIRECTPROC g_real_glDrawElementsIndirect = nullptr;
+PFNGLDRAWARRAYSINDIRECTPROC g_real_glDrawArraysIndirect = nullptr;
+PFNGLFLUSHPROC g_real_glFlush = nullptr;
+PFNGLFINISHPROC g_real_glFinish = nullptr;
+PFNGLREADPIXELSPROC g_real_glReadPixels = nullptr;
+PFNGLPIXELSTOREIPROC g_real_glPixelStorei = nullptr;
+
+bool g_quirks_probed = false;
+bool g_quirk_strip_coherent_fallback = false;
+bool g_quirk_emulate_mdi = false;
+bool g_allow_buffer_storage_ext = true;
+bool g_allow_mdi_ext = true;
+bool g_allow_fd_interop_exts = false;
+
+const char* const kRequiredModExts[] = {
+    "GL_EXT_texture_filter_anisotropic",
+    "GL_ARB_buffer_storage",
+    "GL_ARB_clip_control",
+    "GL_ARB_shader_draw_parameters",
+    "GL_ARB_direct_state_access",
+    "GL_ARB_vertex_attrib_binding",
+    "GL_ARB_multi_bind",
+    "GL_ARB_gpu_shader5",
+    "GL_EXT_clip_cull_distance",
+    "GL_ARB_shader_storage_buffer_object",
+    "GL_ARB_compute_shader",
+    "GL_ARB_explicit_uniform_location",
+    "GL_ARB_multi_draw_indirect",
+    "GL_ARB_texture_query_levels",
+    "GL_ARB_conservative_depth",
+    "GL_ARB_shader_image_load_store",
+    "GL_ARB_shading_language_include",
+    "GL_ARB_polygon_offset_clamp",
+    "GL_ARB_texture_storage",
+    "GL_ARB_arrays_of_arrays",
+    "GL_ARB_clear_texture",
+    "GL_KHR_debug",
+    "GL_ARB_debug_output",
+    "GL_ARB_uniform_buffer_object",
+    "GL_ARB_framebuffer_object",
+    "GL_ARB_vertex_array_object",
+    "GL_ARB_map_buffer_range",
+    "GL_ARB_sync",
+    "GL_ARB_texture_buffer_object",
+    "GL_ARB_texture_buffer_range",
+    "GL_ARB_copy_image",
+    "GL_ARB_invalidate_subdata",
+    "GL_ARB_indirect_parameters",
+    "GL_ARB_spirv_extensions",
+    "GL_EXT_shader_image_load_formatted",
+    "GL_ARB_base_instance",
+    "GL_ARB_draw_elements_base_vertex",
+    "GL_ARB_draw_indirect",
+    "GL_ARB_instanced_arrays",
+    "GL_ARB_sampler_objects",
+    "GL_ARB_texture_storage_multisample",
+    "GL_ARB_depth_buffer_float",
+    "GL_ARB_framebuffer_sRGB",
+    "GL_EXT_framebuffer_sRGB",
+    "GL_ARB_pixel_buffer_object",
+    "GL_ARB_vertex_type_2_10_10_10_rev",
+    "GL_ARB_half_float_vertex",
+    "GL_ARB_half_float_pixel",
+    "GL_ARB_separate_shader_objects",
+    "GL_ARB_shading_language_420pack",
+    "GL_ARB_shader_bit_encoding",
+    "GL_ARB_texture_swizzle",
+    "GL_ARB_timer_query",
+    "GL_ARB_get_program_binary",
+    "GL_ARB_texture_view",
+    "GL_ARB_stencil_texturing",
+    "GL_ARB_seamless_cube_map",
+    "GL_ARB_enhanced_layouts",
+    "GL_ARB_ES3_compatibility",
+    "GL_ARB_ES3_1_compatibility",
+    "GL_ARB_conditional_render_inverted",
+    "GL_ARB_occlusion_query2",
+    "GL_ARB_texture_rg",
+    "GL_ARB_texture_float",
+    "GL_ARB_draw_buffers_blend",
+    "GL_ARB_geometry_shader4",
+    "GL_EXT_geometry_shader4",
+    "GL_ARB_tessellation_shader",
+    "GL_EXT_memory_object",
+    "GL_EXT_memory_object_fd",
+    "GL_EXT_semaphore",
+    "GL_EXT_semaphore_fd"
+};
+constexpr size_t kRequiredModExtCount = sizeof(kRequiredModExts) / sizeof(kRequiredModExts[0]);
+
+const char* g_missing_exts[kRequiredModExtCount];
+size_t g_missing_ext_count = 0;
+GLint g_cached_real_ext_count = -1;
+char* g_cached_ext_str = nullptr;
+char* g_fallback_ext_str = nullptr;
+
+bool is_vulkanmod_bypass_active() {
+    uint32_t mods = __atomic_load_n(&active_perf_mods, __ATOMIC_ACQUIRE);
+    if ((mods & MOD_VULKANMOD) && !(mods & (MOD_SODIUM | MOD_IRIS))) {
+        return true;
+    }
+    const char* active_vm = getenv("LIBRE_VULKANMOD_ICD_BYPASS");
+    return active_vm && (strcmp(active_vm, "1") == 0 || strcasecmp(active_vm, "true") == 0);
+}
+
+bool is_truthy_env(const char* val) {
+    return val && (strcmp(val, "1") == 0 || strcasecmp(val, "true") == 0);
+}
+
+bool is_mobileglues_active() {
+    const char* backend = getenv("LIBRE_SODIUM_BACKEND");
+    if (backend && strcasecmp(backend, "mobileglues") == 0) return true;
+    if (backend && strcasecmp(backend, "zink") == 0) return false;
+
+    if (dlopen("libmobileglues.so", RTLD_NOLOAD) != nullptr) return true;
+
+    const char* libgl_gles = getenv("LIBGL_GLES");
+    if (libgl_gles && strcasestr(libgl_gles, "mobileglues") != nullptr) return true;
+    const char* libgl_egl = getenv("LIBGL_EGL");
+    if (libgl_egl && strcasestr(libgl_egl, "mobileglues") != nullptr) return true;
+    return false;
+}
+
+bool handle_belongs_to_self(void* handle) {
+    if (!handle) return false;
+    auto egpa = reinterpret_cast<PFNEGLGETPROCADDRESSPROC>(dlsym(handle, "eglGetProcAddress"));
+    return egpa == reinterpret_cast<PFNEGLGETPROCADDRESSPROC>(&eglGetProcAddress) ||
+           egpa == reinterpret_cast<PFNEGLGETPROCADDRESSPROC>(&libre_eglGetProcAddress);
+}
+
+void* try_open_egl_in_search_dirs(const char* soname) {
+    void* h = dlopen(soname, RTLD_NOLOAD);
+    if (h && !handle_belongs_to_self(h)) return h;
+
+    static const char* const kDirEnvVars[] = {
+        "LIBRE_VERSION_NATIVES_DIR",
+        "POJAV_NATIVE_LIB_DIR"
+    };
+    for (const char* env_key : kDirEnvVars) {
+        const char* dir = getenv(env_key);
+        if (!dir || dir[0] == '\0') continue;
+        char buf[PATH_MAX];
+        int n = snprintf(buf, sizeof(buf), "%s/%s", dir, soname);
+        if (n > 0 && static_cast<size_t>(n) < sizeof(buf)) {
+            h = dlopen(buf, RTLD_NOW | RTLD_LOCAL);
+            if (h && !handle_belongs_to_self(h)) return h;
+        }
+    }
+
+    h = dlopen(soname, RTLD_NOW | RTLD_LOCAL);
+    if (h && !handle_belongs_to_self(h)) return h;
+    return nullptr;
+}
+
+void* resolve_real_gl_sym(const char* name) {
+    if (!name) return nullptr;
+    if (g_real_eglGetProcAddress) {
+        void* p = reinterpret_cast<void*>(g_real_eglGetProcAddress(name));
+        if (p) return p;
+    }
+    if (g_current_egl_handle && !handle_belongs_to_self(g_current_egl_handle)) {
+        void* p = dlsym(g_current_egl_handle, name);
+        if (p) return p;
+    }
+    void* handles[3] = {
+        dlopen("libGL.so", RTLD_NOLOAD),
+        dlopen("libGL.so.1", RTLD_NOLOAD),
+        dlopen("libGLESv2.so", RTLD_NOLOAD)
+    };
+    for (void* h : handles) {
+        if (!h || handle_belongs_to_self(h)) continue;
+        void* p = dlsym(h, name);
+        if (p) return p;
+    }
+    return nullptr;
+}
+
+void refresh_egl_handles() {
+    if (is_vulkanmod_bypass_active()) return;
+
+    void* handle = acquire_mojoexec_egl_handle();
+    if (handle_belongs_to_self(handle)) {
+        handle = nullptr;
+    }
+    if (!handle) handle = dlopen("libEGL_mesa.so", RTLD_NOLOAD);
+    if (!handle) handle = dlopen("libmobileglues.so", RTLD_NOLOAD);
+    if (!handle) handle = dlopen("libGL.so.1", RTLD_NOLOAD);
+    if (!handle) handle = dlopen("libEGL.so", RTLD_NOLOAD);
+    if (handle_belongs_to_self(handle)) handle = nullptr;
+
+    if (!handle) {
+        const char* explicit_egl = getenv("LIBRE_REAL_EGL");
+        if (explicit_egl && explicit_egl[0] != '\0') {
+            handle = try_open_egl_in_search_dirs(explicit_egl);
+        }
+        if (!handle) handle = try_open_egl_in_search_dirs("libEGL_mesa.so");
+        if (!handle) handle = try_open_egl_in_search_dirs("libmobileglues.so");
+        if (!handle) handle = try_open_egl_in_search_dirs("libEGL.so");
+    }
+
+    if (handle && handle != g_current_egl_handle) {
+        g_current_egl_handle = handle;
+
+        auto egpa = reinterpret_cast<PFNEGLGETPROCADDRESSPROC>(dlsym(handle, "eglGetProcAddress"));
+        if (egpa && egpa != reinterpret_cast<PFNEGLGETPROCADDRESSPROC>(&eglGetProcAddress) &&
+            egpa != reinterpret_cast<PFNEGLGETPROCADDRESSPROC>(&libre_eglGetProcAddress)) {
+            g_real_eglGetProcAddress = egpa;
+        }
+        auto glgs = reinterpret_cast<PFNGLGETSTRINGPROC>(dlsym(handle, "glGetString"));
+        if (glgs && glgs != reinterpret_cast<PFNGLGETSTRINGPROC>(&glGetString) &&
+            glgs != reinterpret_cast<PFNGLGETSTRINGPROC>(&libre_glGetString)) {
+            g_real_glGetString = glgs;
+        }
+        auto glgsi = reinterpret_cast<PFNGLGETSTRINGIPROC>(dlsym(handle, "glGetStringi"));
+        if (glgsi && glgsi != reinterpret_cast<PFNGLGETSTRINGIPROC>(&glGetStringi) &&
+            glgsi != reinterpret_cast<PFNGLGETSTRINGIPROC>(&libre_glGetStringi)) {
+            g_real_glGetStringi = glgsi;
+        }
+        auto glgi = reinterpret_cast<PFNGLGETINTEGERVPROC>(dlsym(handle, "glGetIntegerv"));
+        if (glgi && glgi != reinterpret_cast<PFNGLGETINTEGERVPROC>(&glGetIntegerv) &&
+            glgi != reinterpret_cast<PFNGLGETINTEGERVPROC>(&libre_glGetIntegerv)) {
+            g_real_glGetIntegerv = glgi;
+        }
+        auto eglsb = reinterpret_cast<PFNEGLSWAPBUFFERSPROC>(dlsym(handle, "eglSwapBuffers"));
+        if (eglsb && eglsb != reinterpret_cast<PFNEGLSWAPBUFFERSPROC>(&eglSwapBuffers)) {
+            g_real_eglSwapBuffers = eglsb;
+        }
+        auto eglsi = reinterpret_cast<PFNEGLSWAPINTERVALPROC>(dlsym(handle, "eglSwapInterval"));
+        if (eglsi && eglsi != reinterpret_cast<PFNEGLSWAPINTERVALPROC>(&eglSwapInterval)) {
+            g_real_eglSwapInterval = eglsi;
+        }
+    }
+}
+
+void init_gl_pointers_internal() {
+    ensure_perf_mods_scanned_before_init();
+
+    const char* lm = getenv("LIBRE_MOBILE_ACTIVE");
+    g_libre_mobile_active = is_truthy_env(lm);
+
+    if (is_vulkanmod_bypass_active() || check_and_log_mod_conflict()) {
+        return;
+    }
+
+    refresh_egl_handles();
+
+    if (!g_real_eglGetProcAddress) {
+        auto next_egpa = reinterpret_cast<PFNEGLGETPROCADDRESSPROC>(dlsym(RTLD_NEXT, "eglGetProcAddress"));
+        if (next_egpa && next_egpa != reinterpret_cast<PFNEGLGETPROCADDRESSPROC>(&eglGetProcAddress) &&
+            next_egpa != reinterpret_cast<PFNEGLGETPROCADDRESSPROC>(&libre_eglGetProcAddress)) {
+            g_real_eglGetProcAddress = next_egpa;
+        }
+    }
+    if (!g_real_eglGetProcAddress) {
+        void* libegl = dlopen("libEGL.so", RTLD_GLOBAL | RTLD_LAZY);
+        if (libegl && !handle_belongs_to_self(libegl)) {
+            auto libegl_egpa = reinterpret_cast<PFNEGLGETPROCADDRESSPROC>(dlsym(libegl, "eglGetProcAddress"));
+            if (libegl_egpa && libegl_egpa != reinterpret_cast<PFNEGLGETPROCADDRESSPROC>(&eglGetProcAddress) &&
+                libegl_egpa != reinterpret_cast<PFNEGLGETPROCADDRESSPROC>(&libre_eglGetProcAddress)) {
+                g_real_eglGetProcAddress = libegl_egpa;
+            }
+            if (!g_real_glGetString) {
+                auto libegl_glgs = reinterpret_cast<PFNGLGETSTRINGPROC>(dlsym(libegl, "glGetString"));
+                if (libegl_glgs && libegl_glgs != reinterpret_cast<PFNGLGETSTRINGPROC>(&glGetString) &&
+                    libegl_glgs != reinterpret_cast<PFNGLGETSTRINGPROC>(&libre_glGetString)) {
+                    g_real_glGetString = libegl_glgs;
+                }
+            }
+            if (!g_real_eglSwapBuffers) {
+                auto fn = reinterpret_cast<PFNEGLSWAPBUFFERSPROC>(dlsym(libegl, "eglSwapBuffers"));
+                if (fn && fn != reinterpret_cast<PFNEGLSWAPBUFFERSPROC>(&eglSwapBuffers)) {
+                    g_real_eglSwapBuffers = fn;
+                }
+            }
+            if (!g_real_eglSwapInterval) {
+                auto fn = reinterpret_cast<PFNEGLSWAPINTERVALPROC>(dlsym(libegl, "eglSwapInterval"));
+                if (fn && fn != reinterpret_cast<PFNEGLSWAPINTERVALPROC>(&eglSwapInterval)) {
+                    g_real_eglSwapInterval = fn;
+                }
+            }
+        }
+    }
+    if (!g_real_glGetString && g_real_eglGetProcAddress) {
+        auto fn = reinterpret_cast<PFNGLGETSTRINGPROC>(g_real_eglGetProcAddress("glGetString"));
+        if (fn && fn != reinterpret_cast<PFNGLGETSTRINGPROC>(&glGetString) &&
+            fn != reinterpret_cast<PFNGLGETSTRINGPROC>(&libre_glGetString)) {
+            g_real_glGetString = fn;
+        }
+    }
+    if (!g_real_glGetString) {
+        auto fn = reinterpret_cast<PFNGLGETSTRINGPROC>(dlsym(RTLD_NEXT, "glGetString"));
+        if (fn && fn != reinterpret_cast<PFNGLGETSTRINGPROC>(&glGetString) &&
+            fn != reinterpret_cast<PFNGLGETSTRINGPROC>(&libre_glGetString)) {
+            g_real_glGetString = fn;
+        }
+    }
+    if (!g_real_glGetStringi && g_real_eglGetProcAddress) {
+        auto fn = reinterpret_cast<PFNGLGETSTRINGIPROC>(g_real_eglGetProcAddress("glGetStringi"));
+        if (fn && fn != reinterpret_cast<PFNGLGETSTRINGIPROC>(&glGetStringi) &&
+            fn != reinterpret_cast<PFNGLGETSTRINGIPROC>(&libre_glGetStringi)) {
+            g_real_glGetStringi = fn;
+        }
+    }
+    if (!g_real_glGetStringi) {
+        auto fn = reinterpret_cast<PFNGLGETSTRINGIPROC>(dlsym(RTLD_NEXT, "glGetStringi"));
+        if (fn && fn != reinterpret_cast<PFNGLGETSTRINGIPROC>(&glGetStringi) &&
+            fn != reinterpret_cast<PFNGLGETSTRINGIPROC>(&libre_glGetStringi)) {
+            g_real_glGetStringi = fn;
+        }
+    }
+    if (!g_real_glGetIntegerv && g_real_eglGetProcAddress) {
+        auto fn = reinterpret_cast<PFNGLGETINTEGERVPROC>(g_real_eglGetProcAddress("glGetIntegerv"));
+        if (fn && fn != reinterpret_cast<PFNGLGETINTEGERVPROC>(&glGetIntegerv) &&
+            fn != reinterpret_cast<PFNGLGETINTEGERVPROC>(&libre_glGetIntegerv)) {
+            g_real_glGetIntegerv = fn;
+        }
+    }
+    if (!g_real_glGetIntegerv) {
+        auto fn = reinterpret_cast<PFNGLGETINTEGERVPROC>(dlsym(RTLD_NEXT, "glGetIntegerv"));
+        if (fn && fn != reinterpret_cast<PFNGLGETINTEGERVPROC>(&glGetIntegerv) &&
+            fn != reinterpret_cast<PFNGLGETINTEGERVPROC>(&libre_glGetIntegerv)) {
+            g_real_glGetIntegerv = fn;
+        }
+    }
+}
+
+void ensure_real_gl_funcs() {
+    if (is_vulkanmod_bypass_active()) return;
+    if (g_real_glGetString && g_real_glGetStringi && g_real_glGetIntegerv) return;
+
+    void* handles[4] = {
+        g_current_egl_handle,
+        dlopen("libGL.so", RTLD_NOLOAD),
+        dlopen("libGL.so.1", RTLD_NOLOAD),
+        dlopen("libGLESv2.so", RTLD_NOLOAD)
+    };
+    for (void* h : handles) {
+        if (!h || handle_belongs_to_self(h)) continue;
+        if (!g_real_glGetString) {
+            auto fn = reinterpret_cast<PFNGLGETSTRINGPROC>(dlsym(h, "glGetString"));
+            if (fn && fn != reinterpret_cast<PFNGLGETSTRINGPROC>(&glGetString) &&
+                fn != reinterpret_cast<PFNGLGETSTRINGPROC>(&libre_glGetString)) {
+                g_real_glGetString = fn;
+            }
+        }
+        if (!g_real_glGetStringi) {
+            auto fn = reinterpret_cast<PFNGLGETSTRINGIPROC>(dlsym(h, "glGetStringi"));
+            if (fn && fn != reinterpret_cast<PFNGLGETSTRINGIPROC>(&glGetStringi) &&
+                fn != reinterpret_cast<PFNGLGETSTRINGIPROC>(&libre_glGetStringi)) {
+                g_real_glGetStringi = fn;
+            }
+        }
+        if (!g_real_glGetIntegerv) {
+            auto fn = reinterpret_cast<PFNGLGETINTEGERVPROC>(dlsym(h, "glGetIntegerv"));
+            if (fn && fn != reinterpret_cast<PFNGLGETINTEGERVPROC>(&glGetIntegerv) &&
+                fn != reinterpret_cast<PFNGLGETINTEGERVPROC>(&libre_glGetIntegerv)) {
+                g_real_glGetIntegerv = fn;
+            }
+        }
+    }
+    if (!g_real_glGetString && g_real_eglGetProcAddress) {
+        auto fn = reinterpret_cast<PFNGLGETSTRINGPROC>(g_real_eglGetProcAddress("glGetString"));
+        if (fn && fn != reinterpret_cast<PFNGLGETSTRINGPROC>(&glGetString) &&
+            fn != reinterpret_cast<PFNGLGETSTRINGPROC>(&libre_glGetString)) {
+            g_real_glGetString = fn;
+        }
+    }
+    if (!g_real_glGetStringi && g_real_eglGetProcAddress) {
+        auto fn = reinterpret_cast<PFNGLGETSTRINGIPROC>(g_real_eglGetProcAddress("glGetStringi"));
+        if (fn && fn != reinterpret_cast<PFNGLGETSTRINGIPROC>(&glGetStringi) &&
+            fn != reinterpret_cast<PFNGLGETSTRINGIPROC>(&libre_glGetStringi)) {
+            g_real_glGetStringi = fn;
+        }
+    }
+    if (!g_real_glGetIntegerv && g_real_eglGetProcAddress) {
+        auto fn = reinterpret_cast<PFNGLGETINTEGERVPROC>(g_real_eglGetProcAddress("glGetIntegerv"));
+        if (fn && fn != reinterpret_cast<PFNGLGETINTEGERVPROC>(&glGetIntegerv) &&
+            fn != reinterpret_cast<PFNGLGETINTEGERVPROC>(&libre_glGetIntegerv)) {
+            g_real_glGetIntegerv = fn;
+        }
+    }
+}
+
+void resolve_sodium_gl_procs_locked() {
+    if (!g_real_glBufferStorage) {
+        g_real_glBufferStorage = reinterpret_cast<PFNGLBUFFERSTORAGEPROC>(resolve_real_gl_sym("glBufferStorage"));
+    }
+    if (!g_real_glBufferStorageEXT) {
+        g_real_glBufferStorageEXT = reinterpret_cast<PFNGLBUFFERSTORAGEPROC>(resolve_real_gl_sym("glBufferStorageEXT"));
+    }
+    if (!g_real_glNamedBufferStorage) {
+        g_real_glNamedBufferStorage = reinterpret_cast<PFNGLNAMEDBUFFERSTORAGEPROC>(resolve_real_gl_sym("glNamedBufferStorage"));
+    }
+    if (!g_real_glBufferData) {
+        g_real_glBufferData = reinterpret_cast<PFNGLBUFFERDATAPROC>(resolve_real_gl_sym("glBufferData"));
+    }
+    if (!g_real_glMapBufferRange) {
+        g_real_glMapBufferRange = reinterpret_cast<PFNGLMAPBUFFERRANGEPROC>(resolve_real_gl_sym("glMapBufferRange"));
+    }
+    if (!g_real_glFlushMappedBufferRange) {
+        g_real_glFlushMappedBufferRange = reinterpret_cast<PFNGLFLUSHMAPPEDBUFFERRANGEPROC>(
+            resolve_real_gl_sym("glFlushMappedBufferRange"));
+    }
+    if (!g_real_glMultiDrawElementsIndirect) {
+        g_real_glMultiDrawElementsIndirect = reinterpret_cast<PFNGLMULTIDRAWELEMENTSINDIRECTPROC>(
+            resolve_real_gl_sym("glMultiDrawElementsIndirect"));
+    }
+    if (!g_real_glMultiDrawArraysIndirect) {
+        g_real_glMultiDrawArraysIndirect = reinterpret_cast<PFNGLMULTIDRAWARRAYSINDIRECTPROC>(
+            resolve_real_gl_sym("glMultiDrawArraysIndirect"));
+    }
+    if (!g_real_glDrawElementsIndirect) {
+        g_real_glDrawElementsIndirect = reinterpret_cast<PFNGLDRAWELEMENTSINDIRECTPROC>(
+            resolve_real_gl_sym("glDrawElementsIndirect"));
+    }
+    if (!g_real_glDrawArraysIndirect) {
+        g_real_glDrawArraysIndirect = reinterpret_cast<PFNGLDRAWARRAYSINDIRECTPROC>(
+            resolve_real_gl_sym("glDrawArraysIndirect"));
+    }
+    if (!g_real_glFlush) {
+        g_real_glFlush = reinterpret_cast<PFNGLFLUSHPROC>(resolve_real_gl_sym("glFlush"));
+    }
+    if (!g_real_glFinish) {
+        g_real_glFinish = reinterpret_cast<PFNGLFINISHPROC>(resolve_real_gl_sym("glFinish"));
+    }
+    if (!g_real_glReadPixels) {
+        g_real_glReadPixels = reinterpret_cast<PFNGLREADPIXELSPROC>(resolve_real_gl_sym("glReadPixels"));
+    }
+    if (!g_real_glPixelStorei) {
+        g_real_glPixelStorei = reinterpret_cast<PFNGLPIXELSTOREIPROC>(resolve_real_gl_sym("glPixelStorei"));
+    }
+
+    if (!g_quirks_probed && (g_real_glGetString || g_real_eglGetProcAddress)) {
+        g_quirks_probed = true;
+        const char* vendor = g_real_glGetString ? reinterpret_cast<const char*>(g_real_glGetString(kGlVendor)) : nullptr;
+        const char* renderer = g_real_glGetString ? reinterpret_cast<const char*>(g_real_glGetString(kGlRenderer)) : nullptr;
+        uint32_t mods = __atomic_load_n(&active_perf_mods, __ATOMIC_ACQUIRE);
+
+        bool has_storage_proc = (g_real_glBufferStorage != nullptr || g_real_glBufferStorageEXT != nullptr);
+        bool has_mdi_proc = (g_real_glMultiDrawElementsIndirect != nullptr || g_real_glDrawElementsIndirect != nullptr);
+        bool has_mem_fd_proc = (resolve_real_gl_sym("glImportMemoryFdEXT") != nullptr ||
+                                resolve_real_gl_sym("glImportSemaphoreFdEXT") != nullptr);
+
+        if (!has_storage_proc) {
+            g_allow_buffer_storage_ext = false;
+            LOGW("Driver lacks glBufferStorage/glBufferStorageEXT; masking GL_ARB_buffer_storage");
+        }
+        if (!has_mdi_proc) {
+            g_allow_mdi_ext = false;
+            LOGW("Driver lacks MDI procs; masking GL_ARB_multi_draw_indirect");
+        }
+        g_allow_fd_interop_exts = has_mem_fd_proc || ((mods & MOD_VOXY) && !is_mobileglues_active());
+
+        if (is_truthy_env(getenv("LIBRE_SODIUM_EMULATE_MDI")) ||
+            (!g_real_glMultiDrawElementsIndirect && g_real_glDrawElementsIndirect)) {
+            g_quirk_emulate_mdi = true;
+        }
+        if (is_truthy_env(getenv("LIBRE_SODIUM_NO_COHERENT_MAP")) ||
+            (vendor && strcasestr(vendor, "ARM") != nullptr && renderer && strcasestr(renderer, "Zink") == nullptr)) {
+            g_quirk_strip_coherent_fallback = true;
+        }
+    }
+}
+
+ptrdiff_t align_allocation_to_page(ptrdiff_t size) {
+    if (size <= 0) return size;
+    size_t page = get_system_page_size();
+    size_t raw = static_cast<size_t>(size);
+    size_t rem = raw % page;
+    if (rem == 0) return size;
+    size_t pad = page - rem;
+    if (raw > static_cast<size_t>(PTRDIFF_MAX) - pad) {
+        return size;
+    }
+    return static_cast<ptrdiff_t>(raw + pad);
+}
+
+GLbitfield sanitize_buffer_storage_flags(GLbitfield flags) {
+    if ((flags & kGlMapPersistentBit) != 0 &&
+        (flags & (kGlMapReadBit | kGlMapWriteBit)) == 0) {
+        flags |= kGlMapWriteBit;
+    }
+    if ((flags & kGlMapCoherentBit) != 0 && (flags & kGlMapPersistentBit) == 0) {
+        flags &= ~kGlMapCoherentBit;
+    }
+    if (g_quirk_strip_coherent_fallback && (flags & kGlMapCoherentBit) != 0) {
+        flags &= ~kGlMapCoherentBit;
+    }
+    return flags;
+}
+
+void guarded_glBufferStorage(GLenum target, ptrdiff_t size, const void* data, GLbitfield flags) {
+    if (size <= 0) {
+        LOGW("Guarded glBufferStorage with non-positive size (%td)", size);
+        return;
+    }
+
+    pthread_mutex_lock(&g_proc_mutex);
+    resolve_sodium_gl_procs_locked();
+    PFNGLBUFFERSTORAGEPROC fn = g_real_glBufferStorage ? g_real_glBufferStorage : g_real_glBufferStorageEXT;
+    pthread_mutex_unlock(&g_proc_mutex);
+
+    if (!fn) return;
+
+    GLbitfield safe_flags = sanitize_buffer_storage_flags(flags);
+    // Page-align only when data == nullptr so we never read past caller-provided source memory.
+    ptrdiff_t effective_size = (data == nullptr) ? align_allocation_to_page(size) : size;
+    fn(target, effective_size, data, safe_flags);
+}
+
+void guarded_glNamedBufferStorage(GLuint buffer, ptrdiff_t size, const void* data, GLbitfield flags) {
+    if (size <= 0) {
+        LOGW("Guarded glNamedBufferStorage with non-positive size (%td)", size);
+        return;
+    }
+
+    pthread_mutex_lock(&g_proc_mutex);
+    resolve_sodium_gl_procs_locked();
+    PFNGLNAMEDBUFFERSTORAGEPROC fn = g_real_glNamedBufferStorage;
+    pthread_mutex_unlock(&g_proc_mutex);
+
+    if (!fn) return;
+
+    GLbitfield safe_flags = sanitize_buffer_storage_flags(flags);
+    ptrdiff_t effective_size = (data == nullptr) ? align_allocation_to_page(size) : size;
+    fn(buffer, effective_size, data, safe_flags);
+}
+
+void guarded_glBufferData(GLenum target, ptrdiff_t size, const void* data, GLenum usage) {
+    if (size < 0) return;
+
+    pthread_mutex_lock(&g_proc_mutex);
+    resolve_sodium_gl_procs_locked();
+    PFNGLBUFFERDATAPROC fn = g_real_glBufferData;
+    pthread_mutex_unlock(&g_proc_mutex);
+
+    if (!fn) return;
+
+    uint32_t mods = __atomic_load_n(&active_perf_mods, __ATOMIC_ACQUIRE);
+    ptrdiff_t effective_size =
+        (data == nullptr && size > 0 && (mods & (MOD_SODIUM | MOD_FERRITECORE | MOD_IMMEDIATELYFAST | MOD_SKINLAYERS3D)))
+            ? align_allocation_to_page(size)
+            : size;
+    fn(target, effective_size, data, usage);
+}
+
+void* guarded_glMapBufferRange(GLenum target, ptrdiff_t offset, ptrdiff_t length, GLbitfield access) {
+    if (offset < 0 || length <= 0) return nullptr;
+
+    pthread_mutex_lock(&g_proc_mutex);
+    resolve_sodium_gl_procs_locked();
+    PFNGLMAPBUFFERRANGEPROC fn = g_real_glMapBufferRange;
+    pthread_mutex_unlock(&g_proc_mutex);
+
+    if (!fn) return nullptr;
+
+    GLbitfield safe_access = access;
+    if ((safe_access & kGlMapCoherentBit) != 0 && (safe_access & kGlMapPersistentBit) == 0) {
+        safe_access &= ~kGlMapCoherentBit;
+    }
+    if (g_quirk_strip_coherent_fallback && (safe_access & kGlMapCoherentBit) != 0) {
+        safe_access &= ~kGlMapCoherentBit;
+        if ((safe_access & kGlMapWriteBit) != 0) {
+            safe_access |= kGlMapFlushExplicitBit;
+        }
+    }
+
+    void* mapped = fn(target, offset, length, safe_access);
+    if (!mapped && (safe_access & kGlMapCoherentBit) != 0) {
+        GLbitfield fallback_access = safe_access & ~kGlMapCoherentBit;
+        if ((fallback_access & kGlMapWriteBit) != 0) {
+            fallback_access |= kGlMapFlushExplicitBit;
+        }
+        LOGW("glMapBufferRange returned NULL for coherent flags=0x%x; retrying without coherent bit", safe_access);
+        mapped = fn(target, offset, length, fallback_access);
+    }
+    return mapped;
+}
+
+void guarded_glFlushMappedBufferRange(GLenum target, ptrdiff_t offset, ptrdiff_t length) {
+    if (offset < 0 || length <= 0) return;
+
+    pthread_mutex_lock(&g_proc_mutex);
+    resolve_sodium_gl_procs_locked();
+    PFNGLFLUSHMAPPEDBUFFERRANGEPROC fn = g_real_glFlushMappedBufferRange;
+    pthread_mutex_unlock(&g_proc_mutex);
+
+    if (fn) {
+        fn(target, offset, length);
+    }
+}
+
+void guarded_glFinish(void) {
+    pthread_mutex_lock(&g_proc_mutex);
+    resolve_sodium_gl_procs_locked();
+    PFNGLFINISHPROC finish_fn = g_real_glFinish;
+    PFNGLFLUSHPROC flush_fn = g_real_glFlush;
+    pthread_mutex_unlock(&g_proc_mutex);
+
+    uint32_t mods = __atomic_load_n(&active_perf_mods, __ATOMIC_ACQUIRE);
+    if ((mods & (MOD_IMMEDIATELYFAST | MOD_SKINLAYERS3D)) != 0 &&
+        (mods & MOD_FLASHBACK) == 0 &&
+        !is_truthy_env(getenv("LIBRE_ALLOW_GLFINISH"))) {
+        if (flush_fn) flush_fn();
+        return;
+    }
+    if (finish_fn) finish_fn();
+}
+
+void guarded_glReadPixels(GLint x, GLint y, GLsizei width, GLsizei height,
+                          GLenum format, GLenum type, void* pixels) {
+    pthread_mutex_lock(&g_proc_mutex);
+    resolve_sodium_gl_procs_locked();
+    PFNGLREADPIXELSPROC read_fn = g_real_glReadPixels;
+    PFNGLPIXELSTOREIPROC store_fn = g_real_glPixelStorei;
+    pthread_mutex_unlock(&g_proc_mutex);
+
+    if (!read_fn) return;
+
+    uint32_t mods = __atomic_load_n(&active_perf_mods, __ATOMIC_ACQUIRE);
+    if ((mods & MOD_FLASHBACK) && store_fn) {
+        store_fn(kGlPackAlignment, 1);
+    }
+    read_fn(x, y, width, height, format, type, pixels);
+}
+
+void guarded_glMultiDrawElementsIndirect(GLenum mode, GLenum type, const void* indirect,
+                                         GLsizei drawcount, GLsizei stride) {
+    if (drawcount <= 0 || stride < 0) return;
+
+    pthread_mutex_lock(&g_proc_mutex);
+    resolve_sodium_gl_procs_locked();
+    PFNGLMULTIDRAWELEMENTSINDIRECTPROC mdi_fn = g_real_glMultiDrawElementsIndirect;
+    PFNGLDRAWELEMENTSINDIRECTPROC single_fn = g_real_glDrawElementsIndirect;
+    bool emulate = g_quirk_emulate_mdi;
+    pthread_mutex_unlock(&g_proc_mutex);
+
+    GLsizei eff_stride = (stride == 0) ? static_cast<GLsizei>(kDrawElementsIndirectCmdSize) : stride;
+    if (mdi_fn && !emulate) {
+        mdi_fn(mode, type, indirect, drawcount, eff_stride);
+        return;
+    }
+    if (single_fn) {
+        uintptr_t base = reinterpret_cast<uintptr_t>(indirect);
+        for (GLsizei i = 0; i < drawcount; ++i) {
+            single_fn(mode, type, reinterpret_cast<const void*>(base + static_cast<size_t>(i) * static_cast<size_t>(eff_stride)));
+        }
+    }
+}
+
+void guarded_glMultiDrawArraysIndirect(GLenum mode, const void* indirect,
+                                       GLsizei drawcount, GLsizei stride) {
+    if (drawcount <= 0 || stride < 0) return;
+
+    pthread_mutex_lock(&g_proc_mutex);
+    resolve_sodium_gl_procs_locked();
+    PFNGLMULTIDRAWARRAYSINDIRECTPROC mdi_fn = g_real_glMultiDrawArraysIndirect;
+    PFNGLDRAWARRAYSINDIRECTPROC single_fn = g_real_glDrawArraysIndirect;
+    bool emulate = g_quirk_emulate_mdi;
+    pthread_mutex_unlock(&g_proc_mutex);
+
+    GLsizei eff_stride = (stride == 0) ? static_cast<GLsizei>(kDrawArraysIndirectCmdSize) : stride;
+    if (mdi_fn && !emulate) {
+        mdi_fn(mode, indirect, drawcount, eff_stride);
+        return;
+    }
+    if (single_fn) {
+        uintptr_t base = reinterpret_cast<uintptr_t>(indirect);
+        for (GLsizei i = 0; i < drawcount; ++i) {
+            single_fn(mode, reinterpret_cast<const void*>(base + static_cast<size_t>(i) * static_cast<size_t>(eff_stride)));
+        }
+    }
+}
+
+bool is_extension_permitted(const char* ext) {
+    if (!ext) return false;
+    if (strcmp(ext, "GL_ARB_buffer_storage") == 0) return g_allow_buffer_storage_ext;
+    if (strcmp(ext, "GL_ARB_multi_draw_indirect") == 0) return g_allow_mdi_ext;
+    if (strncmp(ext, "GL_EXT_memory_object", 20) == 0 ||
+        strncmp(ext, "GL_EXT_semaphore", 16) == 0) {
+        return g_allow_fd_interop_exts;
+    }
+    return true;
+}
+
+bool has_extension_token(const char* ext_list, const char* ext) {
+    if (!ext_list || !ext || !ext[0]) return false;
+    size_t ext_len = strlen(ext);
+    const char* p = ext_list;
+    while ((p = strstr(p, ext)) != nullptr) {
+        bool left_ok = (p == ext_list || p[-1] == ' ' || p[-1] == '\t');
+        char right = p[ext_len];
+        bool right_ok = (right == '\0' || right == ' ' || right == '\t');
+        if (left_ok && right_ok) return true;
+        p += ext_len;
+    }
+    return false;
+}
+
+char* build_merged_extensions_string(const char* base_exts) {
+    size_t base_len = base_exts ? strlen(base_exts) : 0;
+    size_t extra_len = 0;
+    for (size_t i = 0; i < kRequiredModExtCount; ++i) {
+        if (!is_extension_permitted(kRequiredModExts[i])) continue;
+        if (!has_extension_token(base_exts, kRequiredModExts[i])) {
+            extra_len += strlen(kRequiredModExts[i]) + 1;
+        }
+    }
+    char* out = static_cast<char*>(malloc(base_len + extra_len + 2));
+    if (!out) return nullptr;
+    out[0] = '\0';
+    if (base_len > 0) {
+        memcpy(out, base_exts, base_len);
+        out[base_len] = '\0';
+    }
+    for (size_t i = 0; i < kRequiredModExtCount; ++i) {
+        if (!is_extension_permitted(kRequiredModExts[i])) continue;
+        if (!has_extension_token(base_exts, kRequiredModExts[i])) {
+            if (out[0] != '\0') strcat(out, " ");
+            strcat(out, kRequiredModExts[i]);
+        }
+    }
+    return out;
+}
+
+void compute_missing_exts_locked(GLint real_count) {
+    if (real_count <= 0 || !g_real_glGetStringi) {
+        size_t missing = 0;
+        for (size_t i = 0; i < kRequiredModExtCount; ++i) {
+            if (is_extension_permitted(kRequiredModExts[i])) {
+                g_missing_exts[missing++] = kRequiredModExts[i];
+            }
+        }
+        g_missing_ext_count = missing;
+        g_cached_real_ext_count = real_count;
+        return;
+    }
+
+    if (g_cached_real_ext_count == real_count) return;
+
+    bool present[kRequiredModExtCount];
+    memset(present, 0, sizeof(present));
+
+    for (GLint i = 0; i < real_count; ++i) {
+        const char* ext = reinterpret_cast<const char*>(g_real_glGetStringi(kGlExtensions, i));
+        if (!ext) continue;
+        for (size_t j = 0; j < kRequiredModExtCount; ++j) {
+            if (!present[j] && strcmp(ext, kRequiredModExts[j]) == 0) {
+                present[j] = true;
+            }
+        }
+    }
+
+    size_t missing = 0;
+    for (size_t j = 0; j < kRequiredModExtCount; ++j) {
+        if (!present[j] && is_extension_permitted(kRequiredModExts[j])) {
+            g_missing_exts[missing++] = kRequiredModExts[j];
+        }
+    }
+    g_missing_ext_count = missing;
+    g_cached_real_ext_count = real_count;
+}
+
+template <typename FnPtr>
+FnPtr resolve_egl_entry(const char* name, FnPtr self_ptr) {
+    init_gl_subsystem_if_needed();
+    if (is_vulkanmod_bypass_active() || check_and_log_mod_conflict()) {
+        return nullptr;
+    }
+    refresh_egl_handles();
+    if (g_current_egl_handle && !handle_belongs_to_self(g_current_egl_handle)) {
+        auto fn = reinterpret_cast<FnPtr>(dlsym(g_current_egl_handle, name));
+        if (fn && fn != self_ptr) return fn;
+    }
+    auto next_fn = reinterpret_cast<FnPtr>(dlsym(RTLD_NEXT, name));
+    if (next_fn && next_fn != self_ptr) return next_fn;
+
+    void* libegl = dlopen("libEGL.so", RTLD_NOW | RTLD_LOCAL);
+    if (libegl && !handle_belongs_to_self(libegl)) {
+        auto fn = reinterpret_cast<FnPtr>(dlsym(libegl, name));
+        if (fn && fn != self_ptr) return fn;
+    }
+    return nullptr;
+}
+
+} // namespace
+
+void init_gl_subsystem_if_needed() {
+    pthread_once(&g_gl_init_once, init_gl_pointers_internal);
+}
+
+void reset_gl_extension_caches() {
+    pthread_mutex_lock(&g_ext_mutex);
+    free(g_cached_ext_str);
+    g_cached_ext_str = nullptr;
+    free(g_fallback_ext_str);
+    g_fallback_ext_str = nullptr;
+    g_cached_real_ext_count = -1;
+    g_missing_ext_count = 0;
+    pthread_mutex_unlock(&g_ext_mutex);
+}
+
+void configure_sodium_gl_backend(int isAdreno, int isMali, int isXclipse) {
+    if (check_and_log_mod_conflict()) return;
+
+    uint32_t mods = __atomic_load_n(&active_perf_mods, __ATOMIC_ACQUIRE);
+    bool use_mobileglues = is_mobileglues_active();
+    setenv("LIBRE_SODIUM_ACTIVE", (mods & MOD_SODIUM) ? "1" : "0", 1);
+    setenv("LIBRE_MOBILE_ACTIVE", "1", 1);
+    g_libre_mobile_active = true;
+
+    setenv("MESA_GL_VERSION_OVERRIDE", "4.6", 1);
+    setenv("MESA_GLSL_VERSION_OVERRIDE", "460", 1);
+    setenv("MESA_NO_ERROR", "1", 1);
+    setenv("LIBGL_NOERROR", "1", 1);
+    setenv("glsl_zero_init", "false", 1);
+    setenv("mesa_glthread", "false", 1);
+    setenv("vblank_mode", "0", 1);
+    setenv("LIBRE_UNCAPPED_FPS", "1", 1);
+
+    if (mods & MOD_IMMEDIATELYFAST) {
+        setenv("LIBRE_IMMEDIATELYFAST_FAST_VBO", "1", 1);
+    }
+    if (mods & MOD_SKINLAYERS3D) {
+        setenv("LIBRE_SKINLAYERS3D_PERSISTENT", "1", 1);
+    }
+    if (mods & MOD_FLASHBACK) {
+        setenv("LIBRE_FLASHBACK_FAST_PBO", "1", 1);
+    }
+    if (mods & MOD_IRIS) {
+        setenv("LIBRE_IRIS_GL46_PIPELINE", "1", 1);
+    }
+    if (mods & MOD_VOXY) {
+        setenv("LIBRE_VOXY_COMPUTE_MDI", "1", 1);
+    }
+
+    if (use_mobileglues) {
+        unsetenv("MESA_LOADER_DRIVER_OVERRIDE");
+        setenv("LIBRE_SODIUM_BACKEND", "mobileglues", 1);
+        LOGI("GL 4.6 / GLSL 460 backend configured for MobileGlues (mods=0x%x)", mods);
+    } else {
+        setenv("LIBRE_SODIUM_BACKEND", "zink", 1);
+        setenv("MESA_LOADER_DRIVER_OVERRIDE", "zink", 1);
+        setenv("ZINK_DESCRIPTORS", "auto", 1);
+        setenv("MESA_VK_WSI_PRESENT_MODE", "mailbox", 0);
+
+        uint32_t vk_ver = probe_vulkan_api_version_internal();
+        if (vk_ver != 0) {
+            char vk_buf[32];
+            snprintf(vk_buf, sizeof(vk_buf), "%u.%u",
+                     (vk_ver >> 22), ((vk_ver >> 12) & 0x3FFu));
+            setenv("LIBRE_ZINK_VULKAN_VERSION", vk_buf, 1);
+        }
+        LOGI("GL 4.6 / GLSL 460 backend configured for Zink over Vulkan %s (Adreno=%d, Mali=%d, Xclipse=%d, mods=0x%x)",
+             getenv("LIBRE_ZINK_VULKAN_VERSION") ? getenv("LIBRE_ZINK_VULKAN_VERSION") : "auto",
+             isAdreno, isMali, isXclipse, mods);
+    }
+
+    if (isMali && !use_mobileglues) {
+        setenv("ZINK_DEBUG", "compact", 1);
+        setenv("PAN_MESA_DEBUG", "gl3", 0);
+    } else if (isXclipse && !use_mobileglues) {
+        setenv("RADV_DEBUG", "nocompact", 0);
+    }
+}
+
+} // namespace libre
+
+LIBRE_EXPORT const unsigned char* libre_glGetString(unsigned int name) {
+    libre::init_gl_subsystem_if_needed();
+    if (libre::is_vulkanmod_bypass_active()) {
+        static const unsigned char kEmpty[] = "";
+        return kEmpty;
+    }
+    libre::refresh_egl_handles();
+    libre::ensure_real_gl_funcs();
+
+    pthread_mutex_lock(&libre::g_proc_mutex);
+    libre::resolve_sodium_gl_procs_locked();
+    pthread_mutex_unlock(&libre::g_proc_mutex);
+
+    if (!libre::g_libre_mobile_active && libre::is_truthy_env(getenv("LIBRE_MOBILE_ACTIVE"))) {
+        libre::g_libre_mobile_active = true;
+    }
+
+    if (libre::g_libre_mobile_active && name == libre::kGlRenderer) {
+        static const unsigned char kRenderer[] = "Libre Mobile " LIBRE_MOBILE_VERSION_STR;
+        return kRenderer;
+    }
+
+    if (name == libre::kGlExtensions) {
+        const char* raw = libre::g_real_glGetString
+                              ? reinterpret_cast<const char*>(libre::g_real_glGetString(libre::kGlExtensions))
+                              : nullptr;
+        pthread_mutex_lock(&libre::g_ext_mutex);
+        if (raw && raw[0] != '\0') {
+            if (!libre::g_cached_ext_str) {
+                libre::g_cached_ext_str = libre::build_merged_extensions_string(raw);
+            }
+            const unsigned char* cached = reinterpret_cast<const unsigned char*>(libre::g_cached_ext_str);
+            pthread_mutex_unlock(&libre::g_ext_mutex);
+            if (cached) return cached;
+        } else {
+            if (!libre::g_fallback_ext_str) {
+                libre::g_fallback_ext_str = libre::build_merged_extensions_string(nullptr);
+            }
+            const unsigned char* fb = reinterpret_cast<const unsigned char*>(libre::g_fallback_ext_str);
+            pthread_mutex_unlock(&libre::g_ext_mutex);
+            if (fb) return fb;
+        }
+    }
+
+    if (libre::g_real_glGetString) {
+        const unsigned char* str = libre::g_real_glGetString(name);
+        if (str != nullptr) return str;
+    }
+
+    if (name == libre::kGlVendor) {
+        static const unsigned char kVendor[] = "Libre Launcher";
+        return kVendor;
+    }
+    if (name == libre::kGlRenderer) {
+        static const unsigned char kRendererFb[] = "Libre Mobile " LIBRE_MOBILE_VERSION_STR;
+        return kRendererFb;
+    }
+    if (name == libre::kGlVersion) {
+        static const unsigned char kVersion[] = "4.6.0 Libre Mobile " LIBRE_MOBILE_VERSION_STR;
+        return kVersion;
+    }
+    if (name == libre::kGlShadingLanguageVersion) {
+        static const unsigned char kGlsl[] = "4.60 Libre Mobile " LIBRE_MOBILE_VERSION_STR;
+        return kGlsl;
+    }
+    static const unsigned char kEmpty[] = "";
+    return kEmpty;
+}
+
+LIBRE_EXPORT const unsigned char* libre_glGetStringi(unsigned int name, int index) {
+    libre::init_gl_subsystem_if_needed();
+    if (libre::is_vulkanmod_bypass_active()) {
+        static const unsigned char kEmpty[] = "";
+        return kEmpty;
+    }
+    libre::refresh_egl_handles();
+    libre::ensure_real_gl_funcs();
+
+    pthread_mutex_lock(&libre::g_proc_mutex);
+    libre::resolve_sodium_gl_procs_locked();
+    pthread_mutex_unlock(&libre::g_proc_mutex);
+
+    if (name == libre::kGlExtensions && index >= 0) {
+        libre::GLint real_count = 0;
+        if (libre::g_real_glGetIntegerv) {
+            libre::g_real_glGetIntegerv(libre::kGlNumExtensions, &real_count);
+        }
+        if (real_count < 0) real_count = 0;
+
+        if (libre::g_real_glGetStringi && index < real_count) {
+            return libre::g_real_glGetStringi(name, index);
+        }
+
+        pthread_mutex_lock(&libre::g_ext_mutex);
+        libre::compute_missing_exts_locked(real_count);
+        size_t extra_idx = static_cast<size_t>(index - real_count);
+        const char* ext = (extra_idx < libre::g_missing_ext_count) ? libre::g_missing_exts[extra_idx] : nullptr;
+        pthread_mutex_unlock(&libre::g_ext_mutex);
+
+        if (ext) return reinterpret_cast<const unsigned char*>(ext);
+    }
+    if (libre::g_real_glGetStringi) {
+        return libre::g_real_glGetStringi(name, index);
+    }
+    static const unsigned char kEmpty[] = "";
+    return kEmpty;
+}
+
+LIBRE_EXPORT void libre_glGetIntegerv(unsigned int pname, int* params) {
+    libre::init_gl_subsystem_if_needed();
+    if (libre::is_vulkanmod_bypass_active()) {
+        if (params) *params = 0;
+        return;
+    }
+    libre::refresh_egl_handles();
+    libre::ensure_real_gl_funcs();
+
+    pthread_mutex_lock(&libre::g_proc_mutex);
+    libre::resolve_sodium_gl_procs_locked();
+    pthread_mutex_unlock(&libre::g_proc_mutex);
+
+    if (libre::g_real_glGetIntegerv) {
+        libre::g_real_glGetIntegerv(pname, params);
+    } else if (params) {
+        *params = 0;
+    }
+
+    if (pname == libre::kGlNumExtensions && params) {
+        libre::GLint real_count = *params > 0 ? *params : 0;
+        pthread_mutex_lock(&libre::g_ext_mutex);
+        libre::compute_missing_exts_locked(real_count);
+        *params = real_count + static_cast<libre::GLint>(libre::g_missing_ext_count);
+        pthread_mutex_unlock(&libre::g_ext_mutex);
+        return;
+    }
+
+    uint32_t mods = __atomic_load_n(&active_perf_mods, __ATOMIC_ACQUIRE);
+    if ((mods & MOD_IRIS) && params &&
+        (pname == libre::kGlMaxDrawBuffers || pname == libre::kGlMaxColorAttachments) &&
+        *params < 8) {
+        LOGW("Clamping GL MRT query (0x%x) from %d to 8 for Iris shader pipeline", pname, *params);
+        *params = 8;
+    }
+}
+
+LIBRE_EXPORT const unsigned char* glGetString(unsigned int name) {
+    return libre_glGetString(name);
+}
+
+LIBRE_EXPORT const unsigned char* glGetStringi(unsigned int name, int index) {
+    return libre_glGetStringi(name, index);
+}
+
+LIBRE_EXPORT void glGetIntegerv(unsigned int pname, int* params) {
+    libre_glGetIntegerv(pname, params);
+}
+
+LIBRE_EXPORT void* libre_eglGetProcAddress(const char* procname) {
+    if (!procname) return nullptr;
+    libre::init_gl_subsystem_if_needed();
+
+    if (libre::check_and_log_mod_conflict() || libre::is_vulkanmod_bypass_active()) {
+        return nullptr;
+    }
+
+    libre::refresh_egl_handles();
+
+    if (strcmp(procname, "glGetString") == 0) {
+        return reinterpret_cast<void*>(&libre_glGetString);
+    }
+    if (strcmp(procname, "glGetStringi") == 0) {
+        return reinterpret_cast<void*>(&libre_glGetStringi);
+    }
+    if (strcmp(procname, "glGetIntegerv") == 0) {
+        return reinterpret_cast<void*>(&libre_glGetIntegerv);
+    }
+    if (strcmp(procname, "glBufferStorage") == 0 || strcmp(procname, "glBufferStorageEXT") == 0) {
+        pthread_mutex_lock(&libre::g_proc_mutex);
+        libre::resolve_sodium_gl_procs_locked();
+        bool available = (libre::g_real_glBufferStorage != nullptr || libre::g_real_glBufferStorageEXT != nullptr);
+        pthread_mutex_unlock(&libre::g_proc_mutex);
+        return available ? reinterpret_cast<void*>(&libre::guarded_glBufferStorage) : nullptr;
+    }
+    if (strcmp(procname, "glNamedBufferStorage") == 0) {
+        pthread_mutex_lock(&libre::g_proc_mutex);
+        libre::resolve_sodium_gl_procs_locked();
+        bool available = (libre::g_real_glNamedBufferStorage != nullptr);
+        pthread_mutex_unlock(&libre::g_proc_mutex);
+        return available ? reinterpret_cast<void*>(&libre::guarded_glNamedBufferStorage) : nullptr;
+    }
+    if (strcmp(procname, "glBufferData") == 0) {
+        pthread_mutex_lock(&libre::g_proc_mutex);
+        libre::resolve_sodium_gl_procs_locked();
+        bool available = (libre::g_real_glBufferData != nullptr);
+        pthread_mutex_unlock(&libre::g_proc_mutex);
+        if (available) return reinterpret_cast<void*>(&libre::guarded_glBufferData);
+    }
+    if (strcmp(procname, "glMapBufferRange") == 0) {
+        pthread_mutex_lock(&libre::g_proc_mutex);
+        libre::resolve_sodium_gl_procs_locked();
+        bool available = (libre::g_real_glMapBufferRange != nullptr);
+        pthread_mutex_unlock(&libre::g_proc_mutex);
+        if (available) return reinterpret_cast<void*>(&libre::guarded_glMapBufferRange);
+    }
+    if (strcmp(procname, "glFlushMappedBufferRange") == 0) {
+        pthread_mutex_lock(&libre::g_proc_mutex);
+        libre::resolve_sodium_gl_procs_locked();
+        bool available = (libre::g_real_glFlushMappedBufferRange != nullptr);
+        pthread_mutex_unlock(&libre::g_proc_mutex);
+        if (available) return reinterpret_cast<void*>(&libre::guarded_glFlushMappedBufferRange);
+    }
+    if (strcmp(procname, "glFinish") == 0) {
+        pthread_mutex_lock(&libre::g_proc_mutex);
+        libre::resolve_sodium_gl_procs_locked();
+        bool available = (libre::g_real_glFinish != nullptr || libre::g_real_glFlush != nullptr);
+        pthread_mutex_unlock(&libre::g_proc_mutex);
+        if (available) return reinterpret_cast<void*>(&libre::guarded_glFinish);
+    }
+    if (strcmp(procname, "glReadPixels") == 0) {
+        pthread_mutex_lock(&libre::g_proc_mutex);
+        libre::resolve_sodium_gl_procs_locked();
+        bool available = (libre::g_real_glReadPixels != nullptr);
+        pthread_mutex_unlock(&libre::g_proc_mutex);
+        if (available) return reinterpret_cast<void*>(&libre::guarded_glReadPixels);
+    }
+    if (strcmp(procname, "glMultiDrawElementsIndirect") == 0) {
+        pthread_mutex_lock(&libre::g_proc_mutex);
+        libre::resolve_sodium_gl_procs_locked();
+        bool available = (libre::g_real_glMultiDrawElementsIndirect != nullptr ||
+                          libre::g_real_glDrawElementsIndirect != nullptr);
+        pthread_mutex_unlock(&libre::g_proc_mutex);
+        if (available) return reinterpret_cast<void*>(&libre::guarded_glMultiDrawElementsIndirect);
+    }
+    if (strcmp(procname, "glMultiDrawArraysIndirect") == 0) {
+        pthread_mutex_lock(&libre::g_proc_mutex);
+        libre::resolve_sodium_gl_procs_locked();
+        bool available = (libre::g_real_glMultiDrawArraysIndirect != nullptr ||
+                          libre::g_real_glDrawArraysIndirect != nullptr);
+        pthread_mutex_unlock(&libre::g_proc_mutex);
+        if (available) return reinterpret_cast<void*>(&libre::guarded_glMultiDrawArraysIndirect);
+    }
+    if (strcmp(procname, "eglSwapBuffers") == 0) {
+        return reinterpret_cast<void*>(&eglSwapBuffers);
+    }
+    if (strcmp(procname, "eglSwapInterval") == 0) {
+        return reinterpret_cast<void*>(&eglSwapInterval);
+    }
+    if (strcmp(procname, "eglGetProcAddress") == 0) {
+        return reinterpret_cast<void*>(&libre_eglGetProcAddress);
+    }
+    if (libre::g_real_eglGetProcAddress &&
+        libre::g_real_eglGetProcAddress != reinterpret_cast<PFNEGLGETPROCADDRESSPROC>(&libre_eglGetProcAddress) &&
+        libre::g_real_eglGetProcAddress != reinterpret_cast<PFNEGLGETPROCADDRESSPROC>(&eglGetProcAddress)) {
+        void* ptr = reinterpret_cast<void*>(libre::g_real_eglGetProcAddress(procname));
+        if (ptr) return ptr;
+    }
+    if (libre::g_current_egl_handle && !libre::handle_belongs_to_self(libre::g_current_egl_handle)) {
+        void* ptr = dlsym(libre::g_current_egl_handle, procname);
+        if (ptr) return ptr;
+    }
+    return nullptr;
+}
+
+LIBRE_EXPORT __eglMustCastToProperFunctionPointerType eglGetProcAddress(const char* procname) {
+    return reinterpret_cast<__eglMustCastToProperFunctionPointerType>(libre_eglGetProcAddress(procname));
+}
+
+LIBRE_EXPORT EGLBoolean eglSwapBuffers(EGLDisplay dpy, EGLSurface surf) {
+    libre::report_adpf_swap_internal();
+    auto fn = libre::g_real_eglSwapBuffers;
+    if (!fn) {
+        fn = libre::resolve_egl_entry("eglSwapBuffers", reinterpret_cast<libre::PFNEGLSWAPBUFFERSPROC>(&eglSwapBuffers));
+        if (fn) libre::g_real_eglSwapBuffers = fn;
+    }
+    return fn ? fn(dpy, surf) : EGL_FALSE;
+}
+
+LIBRE_EXPORT EGLBoolean eglSwapInterval(EGLDisplay dpy, EGLint interval) {
+    auto fn = libre::g_real_eglSwapInterval;
+    if (!fn) {
+        fn = libre::resolve_egl_entry("eglSwapInterval", reinterpret_cast<libre::PFNEGLSWAPINTERVALPROC>(&eglSwapInterval));
+        if (fn) libre::g_real_eglSwapInterval = fn;
+    }
+    return fn ? fn(dpy, interval) : EGL_FALSE;
+}
+
+LIBRE_EXPORT EGLDisplay eglGetDisplay(EGLNativeDisplayType display_id) {
+    auto fn = libre::resolve_egl_entry("eglGetDisplay", reinterpret_cast<libre::PFNEGLGETDISPLAYPROC>(&eglGetDisplay));
+    return fn ? fn(display_id) : EGL_NO_DISPLAY;
+}
+
+LIBRE_EXPORT EGLDisplay eglGetPlatformDisplay(EGLenum platform, void* native_display, const EGLAttrib* attrib_list) {
+    auto fn = libre::resolve_egl_entry("eglGetPlatformDisplay", reinterpret_cast<libre::PFNEGLGETPLATFORMDISPLAYPROC>(&eglGetPlatformDisplay));
+    return fn ? fn(platform, native_display, attrib_list) : EGL_NO_DISPLAY;
+}
+
+LIBRE_EXPORT EGLBoolean eglInitialize(EGLDisplay dpy, EGLint* major, EGLint* minor) {
+    auto fn = libre::resolve_egl_entry("eglInitialize", reinterpret_cast<libre::PFNEGLINITIALIZEPROC>(&eglInitialize));
+    return fn ? fn(dpy, major, minor) : EGL_FALSE;
+}
+
+LIBRE_EXPORT EGLBoolean eglTerminate(EGLDisplay dpy) {
+    auto fn = libre::resolve_egl_entry("eglTerminate", reinterpret_cast<libre::PFNEGLTERMINATEPROC>(&eglTerminate));
+    return fn ? fn(dpy) : EGL_FALSE;
+}
+
+LIBRE_EXPORT const char* eglQueryString(EGLDisplay dpy, EGLint name) {
+    auto fn = libre::resolve_egl_entry("eglQueryString", reinterpret_cast<libre::PFNEGLQUERYSTRINGPROC>(&eglQueryString));
+    return fn ? fn(dpy, name) : nullptr;
+}
+
+LIBRE_EXPORT EGLBoolean eglGetConfigs(EGLDisplay dpy, EGLConfig* configs, EGLint config_size, EGLint* num_config) {
+    auto fn = libre::resolve_egl_entry("eglGetConfigs", reinterpret_cast<libre::PFNEGLGETCONFIGSPROC>(&eglGetConfigs));
+    return fn ? fn(dpy, configs, config_size, num_config) : EGL_FALSE;
+}
+
+LIBRE_EXPORT EGLBoolean eglChooseConfig(EGLDisplay dpy, const EGLint* attrib_list, EGLConfig* configs, EGLint config_size, EGLint* num_config) {
+    auto fn = libre::resolve_egl_entry("eglChooseConfig", reinterpret_cast<libre::PFNEGLCHOOSECONFIGPROC>(&eglChooseConfig));
+    return fn ? fn(dpy, attrib_list, configs, config_size, num_config) : EGL_FALSE;
+}
+
+LIBRE_EXPORT EGLBoolean eglGetConfigAttrib(EGLDisplay dpy, EGLConfig config, EGLint attribute, EGLint* value) {
+    auto fn = libre::resolve_egl_entry("eglGetConfigAttrib", reinterpret_cast<libre::PFNEGLGETCONFIGATTRIBPROC>(&eglGetConfigAttrib));
+    return fn ? fn(dpy, config, attribute, value) : EGL_FALSE;
+}
+
+LIBRE_EXPORT EGLSurface eglCreateWindowSurface(EGLDisplay dpy, EGLConfig config, EGLNativeWindowType win, const EGLint* attrib_list) {
+    auto fn = libre::resolve_egl_entry("eglCreateWindowSurface", reinterpret_cast<libre::PFNEGLCREATEWINDOWSURFACEPROC>(&eglCreateWindowSurface));
+    return fn ? fn(dpy, config, win, attrib_list) : EGL_NO_SURFACE;
+}
+
+LIBRE_EXPORT EGLSurface eglCreatePlatformWindowSurface(EGLDisplay dpy, EGLConfig config, void* native_window, const EGLAttrib* attrib_list) {
+    auto fn = libre::resolve_egl_entry("eglCreatePlatformWindowSurface", reinterpret_cast<libre::PFNEGLCREATEPLATFORMWINDOWSURFACEPROC>(&eglCreatePlatformWindowSurface));
+    return fn ? fn(dpy, config, native_window, attrib_list) : EGL_NO_SURFACE;
+}
+
+LIBRE_EXPORT EGLSurface eglCreatePbufferSurface(EGLDisplay dpy, EGLConfig config, const EGLint* attrib_list) {
+    auto fn = libre::resolve_egl_entry("eglCreatePbufferSurface", reinterpret_cast<libre::PFNEGLCREATEPBUFFERSURFACEPROC>(&eglCreatePbufferSurface));
+    return fn ? fn(dpy, config, attrib_list) : EGL_NO_SURFACE;
+}
+
+LIBRE_EXPORT EGLBoolean eglDestroySurface(EGLDisplay dpy, EGLSurface surface) {
+    auto fn = libre::resolve_egl_entry("eglDestroySurface", reinterpret_cast<libre::PFNEGLDESTROYSURFACEPROC>(&eglDestroySurface));
+    return fn ? fn(dpy, surface) : EGL_FALSE;
+}
+
+LIBRE_EXPORT EGLBoolean eglQuerySurface(EGLDisplay dpy, EGLSurface surface, EGLint attribute, EGLint* value) {
+    auto fn = libre::resolve_egl_entry("eglQuerySurface", reinterpret_cast<libre::PFNEGLQUERYSURFACEPROC>(&eglQuerySurface));
+    return fn ? fn(dpy, surface, attribute, value) : EGL_FALSE;
+}
+
+LIBRE_EXPORT EGLBoolean eglBindAPI(EGLenum api) {
+    auto fn = libre::resolve_egl_entry("eglBindAPI", reinterpret_cast<libre::PFNEGLBINDAPIPROC>(&eglBindAPI));
+    return fn ? fn(api) : EGL_FALSE;
+}
+
+LIBRE_EXPORT EGLenum eglQueryAPI(void) {
+    auto fn = libre::resolve_egl_entry("eglQueryAPI", reinterpret_cast<libre::PFNEGLQUERYAPIPROC>(&eglQueryAPI));
+    return fn ? fn() : EGL_NONE;
+}
+
+LIBRE_EXPORT EGLBoolean eglWaitClient(void) {
+    auto fn = libre::resolve_egl_entry("eglWaitClient", reinterpret_cast<libre::PFNEGLWAITCLIENTPROC>(&eglWaitClient));
+    return fn ? fn() : EGL_FALSE;
+}
+
+LIBRE_EXPORT EGLBoolean eglWaitGL(void) {
+    auto fn = libre::resolve_egl_entry("eglWaitGL", reinterpret_cast<libre::PFNEGLWAITGLPROC>(&eglWaitGL));
+    return fn ? fn() : EGL_FALSE;
+}
+
+LIBRE_EXPORT EGLBoolean eglWaitNative(EGLint engine) {
+    auto fn = libre::resolve_egl_entry("eglWaitNative", reinterpret_cast<libre::PFNEGLWAITNATIVEPROC>(&eglWaitNative));
+    return fn ? fn(engine) : EGL_FALSE;
+}
+
+LIBRE_EXPORT EGLContext eglCreateContext(EGLDisplay dpy, EGLConfig config, EGLContext share_context, const EGLint* attrib_list) {
+    auto fn = libre::resolve_egl_entry("eglCreateContext", reinterpret_cast<libre::PFNEGLCREATECONTEXTPROC>(&eglCreateContext));
+    return fn ? fn(dpy, config, share_context, attrib_list) : EGL_NO_CONTEXT;
+}
+
+LIBRE_EXPORT EGLBoolean eglDestroyContext(EGLDisplay dpy, EGLContext ctx) {
+    auto fn = libre::resolve_egl_entry("eglDestroyContext", reinterpret_cast<libre::PFNEGLDESTROYCONTEXTPROC>(&eglDestroyContext));
+    return fn ? fn(dpy, ctx) : EGL_FALSE;
+}
+
+LIBRE_EXPORT EGLBoolean eglMakeCurrent(EGLDisplay dpy, EGLSurface draw, EGLSurface read, EGLContext ctx) {
+    auto fn = libre::resolve_egl_entry("eglMakeCurrent", reinterpret_cast<libre::PFNEGLMAKECURRENTPROC>(&eglMakeCurrent));
+    return fn ? fn(dpy, draw, read, ctx) : EGL_FALSE;
+}
+
+LIBRE_EXPORT EGLContext eglGetCurrentContext(void) {
+    auto fn = libre::resolve_egl_entry("eglGetCurrentContext", reinterpret_cast<libre::PFNEGLGETCURRENTCONTEXTPROC>(&eglGetCurrentContext));
+    return fn ? fn() : EGL_NO_CONTEXT;
+}
+
+LIBRE_EXPORT EGLDisplay eglGetCurrentDisplay(void) {
+    auto fn = libre::resolve_egl_entry("eglGetCurrentDisplay", reinterpret_cast<libre::PFNEGLGETCURRENTDISPLAYPROC>(&eglGetCurrentDisplay));
+    return fn ? fn() : EGL_NO_DISPLAY;
+}
+
+LIBRE_EXPORT EGLSurface eglGetCurrentSurface(EGLint readdraw) {
+    auto fn = libre::resolve_egl_entry("eglGetCurrentSurface", reinterpret_cast<libre::PFNEGLGETCURRENTSURFACEPROC>(&eglGetCurrentSurface));
+    return fn ? fn(readdraw) : EGL_NO_SURFACE;
+}
+
+LIBRE_EXPORT EGLBoolean eglQueryContext(EGLDisplay dpy, EGLContext ctx, EGLint attribute, EGLint* value) {
+    auto fn = libre::resolve_egl_entry("eglQueryContext", reinterpret_cast<libre::PFNEGLQUERYCONTEXTPROC>(&eglQueryContext));
+    return fn ? fn(dpy, ctx, attribute, value) : EGL_FALSE;
+}
+
+LIBRE_EXPORT EGLint eglGetError(void) {
+    auto fn = libre::resolve_egl_entry("eglGetError", reinterpret_cast<libre::PFNEGLGETERRORPROC>(&eglGetError));
+    return fn ? fn() : EGL_SUCCESS;
+}
+
+LIBRE_EXPORT EGLBoolean eglReleaseThread(void) {
+    auto fn = libre::resolve_egl_entry("eglReleaseThread", reinterpret_cast<libre::PFNEGLRELEASETHREADPROC>(&eglReleaseThread));
+    return fn ? fn() : EGL_TRUE;
+}

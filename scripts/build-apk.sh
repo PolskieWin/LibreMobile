@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+OUT_DIR="${OUT_DIR:-$ROOT_DIR/out}"
+WORK_DIR="${WORK_DIR:-$ROOT_DIR/build-apk}"
+SO_PATH="${1:-$ROOT_DIR/jniLibs/arm64-v8a/libremobile.so}"
+
+if [ ! -f "$SO_PATH" ]; then
+    echo "Missing libremobile.so at: $SO_PATH" >&2
+    exit 1
+fi
+
+SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+if ! command -v aapt2 >/dev/null 2>&1 && [ -d "$SDK_ROOT/build-tools" ]; then
+    BT_DIR="$(find "$SDK_ROOT/build-tools" -maxdepth 1 -mindepth 1 | sort -V | tail -n 1)"
+    if [ -n "$BT_DIR" ] && [ -d "$BT_DIR" ]; then
+        export PATH="$BT_DIR:$PATH"
+    fi
+fi
+
+ANDROID_JAR="${ANDROID_JAR:-/data/data/com.termux/files/home/.android-sdk/android.jar}"
+if [ ! -f "$ANDROID_JAR" ] && [ -d "$SDK_ROOT/platforms" ]; then
+    ANDROID_JAR="$(find "$SDK_ROOT/platforms" -name android.jar | sort -V | tail -n 1)"
+fi
+if [ ! -f "$ANDROID_JAR" ]; then
+    echo "Missing android.jar (set ANDROID_JAR or ANDROID_SDK_ROOT)" >&2
+    exit 1
+fi
+
+KEYSTORE="${KEYSTORE:-$HOME/.android/libre-plugin-debug.keystore}"
+KS_ALIAS="${KS_ALIAS:-androiddebugkey}"
+KS_PASS="${KS_PASS:-android}"
+if [ ! -f "$KEYSTORE" ]; then
+    mkdir -p "$WORK_DIR"
+    KEYSTORE="$WORK_DIR/debug.keystore"
+    keytool -genkeypair -v -keystore "$KEYSTORE" \
+        -storepass "$KS_PASS" -keypass "$KS_PASS" -alias "$KS_ALIAS" \
+        -keyalg RSA -keysize 2048 -validity 10000 \
+        -dname "CN=LibreMobile, OU=Libre, O=LibreMobile, C=PL" >/dev/null 2>&1
+fi
+
+rm -rf "$WORK_DIR"
+mkdir -p "$WORK_DIR/res_compiled" "$WORK_DIR/gen" "$WORK_DIR/classes" "$WORK_DIR/dex" "$WORK_DIR/apk_root/lib/arm64-v8a" "$OUT_DIR"
+
+aapt2 compile --dir "$ROOT_DIR/src/main/res" -o "$WORK_DIR/res_compiled"
+aapt2 link \
+    -o "$WORK_DIR/base.apk" \
+    --manifest "$ROOT_DIR/src/main/AndroidManifest.xml" \
+    -I "$ANDROID_JAR" \
+    --java "$WORK_DIR/gen" \
+    -R "$WORK_DIR/res_compiled"/*.flat \
+    --auto-add-overlay
+
+javac -source 8 -target 8 -classpath "$ANDROID_JAR" -d "$WORK_DIR/classes" \
+    "$WORK_DIR/gen/org/libre/mobile/renderer/R.java" \
+    "$ROOT_DIR/src/main/java/org/libre/mobile/renderer/PluginMainActivity.java"
+
+CLASS_FILES=()
+while IFS= read -r -d '' f; do
+    CLASS_FILES+=("$f")
+done < <(find "$WORK_DIR/classes" -name '*.class' -print0)
+
+d8 --min-api 24 --lib "$ANDROID_JAR" --output "$WORK_DIR/dex" "${CLASS_FILES[@]}"
+
+cp "$WORK_DIR/base.apk" "$WORK_DIR/packaged_unaligned.apk"
+cp "$WORK_DIR/dex/classes.dex" "$WORK_DIR/apk_root/classes.dex"
+cp "$SO_PATH" "$WORK_DIR/apk_root/lib/arm64-v8a/libremobile.so"
+
+(cd "$WORK_DIR/apk_root" && zip -q -r "$WORK_DIR/packaged_unaligned.apk" classes.dex lib/arm64-v8a/libremobile.so)
+
+zipalign -p -f 4 "$WORK_DIR/packaged_unaligned.apk" "$WORK_DIR/aligned.apk"
+
+FINAL_APK="$OUT_DIR/LibreMobilePlugin-v2.50-arm64-v8a.apk"
+apksigner sign \
+    --ks "$KEYSTORE" \
+    --ks-key-alias "$KS_ALIAS" \
+    --ks-pass "pass:$KS_PASS" \
+    --key-pass "pass:$KS_PASS" \
+    --out "$FINAL_APK" \
+    "$WORK_DIR/aligned.apk"
+
+apksigner verify --verbose "$FINAL_APK"
+rm -rf "$WORK_DIR"
+echo "Built plugin APK: $FINAL_APK"

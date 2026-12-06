@@ -12,7 +12,7 @@ on:
         type: boolean
         default: false
       release_tag:
-        description: 'Tag name if manually creating a release (e.g. v2.30)'
+        description: 'Tag name if manually creating a release (e.g. v2.50)'
         type: string
         default: ''
 
@@ -57,6 +57,7 @@ jobs:
           "$CMAKE_BIN" --build build-arm64 -j$(nproc)
           mkdir -p out/arm64-v8a
           cp build-arm64/libremobile.so out/arm64-v8a/libremobile.so
+          bash scripts/build-apk.sh out/arm64-v8a/libremobile.so
 
       - name: Inspect ELF symbols and dependencies
         run: |
@@ -70,11 +71,13 @@ jobs:
           fi
           sha256sum out/arm64-v8a/libremobile.so
 
-      - name: Upload libremobile.so artifact
+      - name: Upload libremobile.so and plugin APK artifacts
         uses: actions/upload-artifact@v4
         with:
           name: libremobile-arm64-v8a
-          path: out/arm64-v8a/libremobile.so
+          path: |
+            out/arm64-v8a/libremobile.so
+            out/LibreMobilePlugin-v2.50-arm64-v8a.apk
           if-no-files-found: error
 
       - name: Publish GitHub Release on tag push
@@ -84,10 +87,12 @@ jobs:
           tag_name: ${{ inputs.release_tag != '' && inputs.release_tag || github.ref_name }}
           name: LibreMobile ${{ inputs.release_tag != '' && inputs.release_tag || github.ref_name }}
           body: |
-            Native build (`libremobile.so`) for Android `arm64-v8a`.
+            Native build (`libremobile.so`) and LibreLauncher renderer plugin APK (`LibreMobilePlugin-v2.50-arm64-v8a.apk`) for Android `arm64-v8a`.
 
-            - **VulkanMod Support:** `nativeSetupVulkanMod` / `libre_setup_vulkanmod`, Vulkan API version probing (`vkEnumerateInstanceVersion`), GPU-specific WSI present mode tuning (Turnip/Adreno mailbox vs Mali safe FIFO, Xclipse RADV), `MESA_DISK_CACHE_SINGLE_FILE`, and `RLIMIT_NOFILE` expansion for Vulkan sync FDs.
-            - **Improved Sodium & Iris Support:** Expanded Core 4.6 / ARB extension set, deduplicated `glGetIntegerv(GL_NUM_EXTENSIONS)` & `glGetStringi` handling, thread-safe `glGetString(GL_EXTENSIONS)` caching, and GLSL midshader/redeclaration/interpolation flags.
-            - **FerriteCore & Memory Optimization:** `mallopt(M_DECAY_TIME)` & `nativeTrimMemory` / `libre_trim_memory` (`M_PURGE`), `MALLOC_ARENA_MAX` tuning, and `RLIMIT_NOFILE` expansion up to `65536`.
-            - **LOD Mods (Distant Horizons, Voxy, Bobby):** OpenGL 4.6 compute/SSBO/indirect draw/image load-store extensions, high FD limits for SQLite/LMDB/Zstd LOD stores, and ADPF render-thread tracking across swapchain/thread recreations.
-          files: out/arm64-v8a/libremobile.so
+            - **Native Mod Inspection & Fast-Path Routing:** Pre-init `mods/` scanning via `dirent.h` + `zlib` ZIP/JSON/TOML parsing (`fabric.mod.json`, `quilt.mod.json`, `mods.toml`, and manifestless filename fallback) into `uint32_t active_perf_mods` (`MOD_VULKANMOD`, `MOD_SODIUM`, `MOD_LITHIUM`, `MOD_FERRITECORE`, `MOD_IMMEDIATELYFAST`, `MOD_IRIS`, `MOD_C2ME`, `MOD_ENTITYCULLING`, `MOD_MODERNFIX`, `MOD_FLASHBACK`, `MOD_VOXY`, `MOD_SKINLAYERS3D`, `MOD_E4MC`) with VulkanMod+Sodium and Vulkan+Iris conflict guards.
+            - **VulkanMod Vulkan 1.4 Native Fast-Path & Interop:** Zero-overhead GL/EGL/ANGLE/MobileGlues/Zink bypass, direct `dlopen` ICD/loader proc dispatch (`vkGetInstanceProcAddr` / `vkGetDeviceProcAddr`), `VK_API_VERSION_1_4` negotiation with `vkEnumerateInstanceVersion` fallback, Vulkan 1.4 feature probing, `ANativeWindow` `VkAndroidSurfaceCreateInfoKHR` attachment, low-latency `MAILBOX`/`IMMEDIATE` present modes, `VK_IMAGE_USAGE_TRANSFER_SRC_BIT` for Flashback, and `VK_KHR_external_memory_fd` / `VK_KHR_external_semaphore_fd` interop for Voxy.
+            - **Sodium, Iris, ImmediatelyFast, 3D Skin Layers, Flashback & Voxy GL 4.6:** MobileGlues / Zink over Vulkan 1.4 (`MESA_GL_VERSION_OVERRIDE=4.6`, `MESA_GLSL_VERSION_OVERRIDE=460`), `GL_ARB_buffer_storage` / `glMapBufferRange` / `GL_ARB_multi_draw_indirect` guards, `glFinish` stall mitigation, PBO `GL_PACK_ALIGNMENT=1` readbacks, MRT `>= 8`, and lazy EGL plugin forwarding.
+            - **big.LITTLE Affinity, Off-Heap LMK Guard & e4mc Sockets:** Prime/Performance vs Efficiency/Mid core routing (`C2ME` / `e4mc` on Efficiency/Mid; Render / `Lithium` / `EntityCulling` on Prime/Performance), page-aligned `mmap` + `MADV_HUGEPAGE` / `MADV_WILLNEED` / `MADV_DONTNEED`, `mallopt` memory purge, and `SO_SNDBUF`/`SO_RCVBUF`/`TCP_NODELAY` socket tuning.
+          files: |
+            out/arm64-v8a/libremobile.so
+            out/LibreMobilePlugin-v2.50-arm64-v8a.apk

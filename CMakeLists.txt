@@ -4,6 +4,10 @@ project(LibreMobile LANGUAGES C CXX)
 
 add_library(remobile SHARED
     src/main/cpp/libremobile.cpp
+    src/main/cpp/mod_inspector.cpp
+    src/main/cpp/vulkan_fastpath.cpp
+    src/main/cpp/sodium_gl_bridge.cpp
+    src/main/cpp/perf_memory_tuning.cpp
 )
 
 set_target_properties(remobile PROPERTIES
@@ -14,6 +18,10 @@ set_target_properties(remobile PROPERTIES
 
 target_include_directories(remobile PRIVATE
     src/main/cpp
+)
+
+target_compile_definitions(remobile PRIVATE
+    VK_NO_PROTOTYPES
 )
 
 target_compile_options(remobile PRIVATE
@@ -40,5 +48,5 @@ target_link_options(remobile PRIVATE
 target_link_libraries(remobile PRIVATE
     log
     dl
-    android
+    z
 )
