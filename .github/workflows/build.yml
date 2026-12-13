@@ -60,6 +60,11 @@ jobs:
           echo "Using CMake: $CMAKE_BIN"
 
       - name: Build arm64-v8a libremobile.so and release packages
+        env:
+          LIBREMOBILE_KEYSTORE_B64: ${{ secrets.LIBREMOBILE_KEYSTORE_B64 }}
+          LIBREMOBILE_KEYSTORE_PASSWORD: ${{ secrets.LIBREMOBILE_KEYSTORE_PASSWORD }}
+          LIBREMOBILE_KEY_ALIAS: ${{ secrets.LIBREMOBILE_KEY_ALIAS }}
+          LIBREMOBILE_KEY_PASSWORD: ${{ secrets.LIBREMOBILE_KEY_PASSWORD }}
         run: |
           "$CMAKE_BIN" -S . -B build-arm64 \
             -DCMAKE_TOOLCHAIN_FILE="$NDK_PATH/build/cmake/android.toolchain.cmake" \
@@ -73,7 +78,30 @@ jobs:
           cp build-arm64/libremobile.so out/arm64-v8a/libremobile.so
           cp build-arm64/libremobile.so "out/libremobile-v${VERSION}-arm64-v8a.so"
 
-          VERSION="$VERSION" bash scripts/build-apk.sh out/arm64-v8a/libremobile.so
+          IS_RELEASE=0
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]] || [ "${{ inputs.create_release }}" = "true" ]; then
+            IS_RELEASE=1
+          fi
+
+          if [ -n "$LIBREMOBILE_KEYSTORE_B64" ]; then
+            RELEASE_KS="$RUNNER_TEMP/libremobile-release.jks"
+            trap 'rm -f "$RELEASE_KS"' EXIT
+            printf '%s' "$LIBREMOBILE_KEYSTORE_B64" | base64 --decode > "$RELEASE_KS"
+            chmod 600 "$RELEASE_KS"
+            KEYSTORE="$RELEASE_KS" \
+            KS_ALIAS="${LIBREMOBILE_KEY_ALIAS:-libremobile}" \
+            KS_PASS="$LIBREMOBILE_KEYSTORE_PASSWORD" \
+            KEY_PASS="${LIBREMOBILE_KEY_PASSWORD:-$LIBREMOBILE_KEYSTORE_PASSWORD}" \
+            VERSION="$VERSION" bash scripts/build-apk.sh out/arm64-v8a/libremobile.so
+          else
+            if [ "$IS_RELEASE" -eq 1 ]; then
+              echo "ERROR: LIBREMOBILE_KEYSTORE_B64 secret is required for release builds." >&2
+              exit 1
+            fi
+            echo "No signing secret present (non-release build); using ephemeral debug keystore."
+            VERSION="$VERSION" bash scripts/build-apk.sh out/arm64-v8a/libremobile.so
+          fi
+
           VERSION="$VERSION" bash scripts/build-aar.sh out/arm64-v8a/libremobile.so
           VERSION="$VERSION" bash scripts/build-sdk-zip.sh out/arm64-v8a/libremobile.so
 

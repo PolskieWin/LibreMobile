@@ -53,6 +53,11 @@ LibreMobile keeps native graphics hooks completely decoupled from hardcoded mod 
    - **`LibreMobile Engine v3.80 (GL 4.6 / Vulkan 1.4)`**
 5. Make sure your launcher has a backing GL/Vulkan provider installed (Mesa Zink / Turnip or MobileGlues), which LibreMobile wraps and accelerates automatically.
 
+**Official Release Plugin APK Signing Certificate (SHA-256):**
+```text
+0B:15:42:07:E6:75:13:31:57:CE:08:3B:32:5C:64:4B:11:6B:46:5C:C4:B0:C3:E8:01:AC:30:1B:67:7D:9D:97
+```
+
 ---
 
 ## For Launcher Developers: Adding LibreMobile to Your Launcher

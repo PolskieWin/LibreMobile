@@ -40,10 +40,11 @@ fi
 KEYSTORE="${KEYSTORE:-$HOME/.android/libre-plugin-debug.keystore}"
 KS_ALIAS="${KS_ALIAS:-androiddebugkey}"
 KS_PASS="${KS_PASS:-android}"
+KEY_PASS="${KEY_PASS:-$KS_PASS}"
 if [ ! -f "$KEYSTORE" ]; then
     KEYSTORE="$WORK_DIR/debug.keystore"
     keytool -genkeypair -keystore "$KEYSTORE" \
-        -storepass "$KS_PASS" -keypass "$KS_PASS" -alias "$KS_ALIAS" \
+        -storepass "$KS_PASS" -keypass "$KEY_PASS" -alias "$KS_ALIAS" \
         -keyalg RSA -keysize 2048 -validity 10000 \
         -dname "CN=LibreMobile, OU=PolskieWin, O=LibreMobile, C=PL"
 fi
@@ -78,14 +79,15 @@ cp "$SO_PATH" "$WORK_DIR/apk_root/lib/arm64-v8a/libremobile.so"
 zipalign -p -f 4 "$WORK_DIR/packaged_unaligned.apk" "$WORK_DIR/aligned.apk"
 
 FINAL_APK="$OUT_DIR/LibreMobile-v${VERSION}-Plugin-arm64-v8a.apk"
+export KS_PASS KEY_PASS
 apksigner sign \
     --ks "$KEYSTORE" \
     --ks-key-alias "$KS_ALIAS" \
-    --ks-pass "pass:$KS_PASS" \
-    --key-pass "pass:$KS_PASS" \
+    --ks-pass "env:KS_PASS" \
+    --key-pass "env:KEY_PASS" \
     --out "$FINAL_APK" \
     "$WORK_DIR/aligned.apk"
 
-apksigner verify --verbose "$FINAL_APK"
+apksigner verify --verbose --print-certs "$FINAL_APK"
 rm -rf "$WORK_DIR"
 echo "Built plugin APK: $FINAL_APK"
