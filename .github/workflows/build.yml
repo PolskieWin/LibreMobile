@@ -1,4 +1,4 @@
-name: Build LibreMobile
+name: Build & Release LibreMobile
 
 on:
   push:
@@ -8,11 +8,11 @@ on:
   workflow_dispatch:
     inputs:
       create_release:
-        description: 'Create or update a GitHub Release with libremobile.so'
+        description: 'Create or update a GitHub Release'
         type: boolean
         default: false
       release_tag:
-        description: 'Tag name if manually creating a release (e.g. v2.60)'
+        description: 'Tag name if manually creating a release (e.g. v3.80)'
         type: string
         default: ''
 
@@ -26,8 +26,21 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Resolve version
+        run: |
+          if [ -n "${{ inputs.release_tag }}" ]; then
+            TAG="${{ inputs.release_tag }}"
+          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            TAG="v3.80"
+          fi
+          VERSION="${TAG#v}"
+          echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "Building LibreMobile version $VERSION (tag: $TAG)"
+
       - name: Locate Android NDK and CMake
-        id: ndk
         run: |
           NDK_PATH="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
           if [ -z "$NDK_PATH" ] || [ ! -d "$NDK_PATH" ]; then
@@ -46,7 +59,7 @@ jobs:
           echo "Using NDK: $NDK_PATH"
           echo "Using CMake: $CMAKE_BIN"
 
-      - name: Build arm64-v8a libremobile.so
+      - name: Build arm64-v8a libremobile.so and release packages
         run: |
           "$CMAKE_BIN" -S . -B build-arm64 \
             -DCMAKE_TOOLCHAIN_FILE="$NDK_PATH/build/cmake/android.toolchain.cmake" \
@@ -55,44 +68,75 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release \
             ${NINJA_BIN:+-G Ninja -DCMAKE_MAKE_PROGRAM="$NINJA_BIN"}
           "$CMAKE_BIN" --build build-arm64 -j$(nproc)
+
           mkdir -p out/arm64-v8a
           cp build-arm64/libremobile.so out/arm64-v8a/libremobile.so
-          bash scripts/build-apk.sh out/arm64-v8a/libremobile.so
+          cp build-arm64/libremobile.so "out/libremobile-v${VERSION}-arm64-v8a.so"
 
-      - name: Inspect ELF symbols and dependencies
+          VERSION="$VERSION" bash scripts/build-apk.sh out/arm64-v8a/libremobile.so
+          VERSION="$VERSION" bash scripts/build-aar.sh out/arm64-v8a/libremobile.so
+          VERSION="$VERSION" bash scripts/build-sdk-zip.sh out/arm64-v8a/libremobile.so
+
+          (cd out && sha256sum \
+            "LibreMobile-v${VERSION}-Plugin-arm64-v8a.apk" \
+            "libremobile-v${VERSION}-android.aar" \
+            "LibreMobile-v${VERSION}-SDK-arm64-v8a.zip" \
+            "libremobile-v${VERSION}-arm64-v8a.so" > SHA256SUMS.txt)
+          cat out/SHA256SUMS.txt
+
+      - name: Inspect ELF symbols, 16 KB alignment, and package contents
         run: |
           LLVM_READELF=$(find "$NDK_PATH/toolchains/llvm/prebuilt" -name llvm-readelf | head -n 1)
           LLVM_NM=$(find "$NDK_PATH/toolchains/llvm/prebuilt" -name llvm-nm | head -n 1)
           if [ -n "$LLVM_READELF" ]; then
             "$LLVM_READELF" -d out/arm64-v8a/libremobile.so
+            "$LLVM_READELF" -l out/arm64-v8a/libremobile.so | grep LOAD
           fi
           if [ -n "$LLVM_NM" ]; then
             "$LLVM_NM" -D --defined-only out/arm64-v8a/libremobile.so
           fi
-          sha256sum out/arm64-v8a/libremobile.so
+          echo "--- AAR contents ---"
+          unzip -l "out/libremobile-v${VERSION}-android.aar"
+          echo "--- SDK ZIP contents ---"
+          unzip -l "out/LibreMobile-v${VERSION}-SDK-arm64-v8a.zip"
+          echo "--- Plugin APK contents ---"
+          unzip -l "out/LibreMobile-v${VERSION}-Plugin-arm64-v8a.apk"
 
-      - name: Upload libremobile.so and plugin APK artifacts
+      - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: libremobile-arm64-v8a
+          name: libremobile-v${{ env.VERSION }}-arm64-v8a
           path: |
-            out/arm64-v8a/libremobile.so
-            out/LibreMobilePlugin-v2.60-arm64-v8a.apk
+            out/LibreMobile-v${{ env.VERSION }}-Plugin-arm64-v8a.apk
+            out/libremobile-v${{ env.VERSION }}-android.aar
+            out/LibreMobile-v${{ env.VERSION }}-SDK-arm64-v8a.zip
+            out/libremobile-v${{ env.VERSION }}-arm64-v8a.so
+            out/SHA256SUMS.txt
           if-no-files-found: error
 
       - name: Publish GitHub Release on tag push
         if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.create_release)
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ inputs.release_tag != '' && inputs.release_tag || github.ref_name }}
-          name: LibreMobile ${{ inputs.release_tag != '' && inputs.release_tag || github.ref_name }}
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: LibreMobile ${{ env.RELEASE_TAG }}
           body: |
-            Native build (`libremobile.so`) and LibreLauncher renderer plugin APK (`LibreMobilePlugin-v2.60-arm64-v8a.apk`) for Android `arm64-v8a`.
+            ## LibreMobile ${{ env.RELEASE_TAG }} (Android `arm64-v8a`)
 
-            - **Native Mod Inspection & Fast-Path Routing:** Pre-init `mods/` scanning via `dirent.h` + `zlib` ZIP/JSON/TOML parsing (`fabric.mod.json`, `quilt.mod.json`, `mods.toml`, and manifestless filename fallback) into `uint32_t active_perf_mods` (`MOD_VULKANMOD`, `MOD_SODIUM`, `MOD_LITHIUM`, `MOD_FERRITECORE`, `MOD_IMMEDIATELYFAST`, `MOD_IRIS`, `MOD_C2ME`, `MOD_ENTITYCULLING`, `MOD_MODERNFIX`, `MOD_FLASHBACK`, `MOD_VOXY`, `MOD_SKINLAYERS3D`, `MOD_E4MC`) with VulkanMod+Sodium and Vulkan+Iris conflict guards.
-            - **VulkanMod Vulkan 1.4 Native Fast-Path & Interop:** Zero-overhead GL/EGL/ANGLE/MobileGlues/Zink bypass, direct `dlopen` ICD/loader proc dispatch (`vkGetInstanceProcAddr` / `vkGetDeviceProcAddr`), `VK_API_VERSION_1_4` negotiation with `vkEnumerateInstanceVersion` fallback, Vulkan 1.4 feature probing, `ANativeWindow` `VkAndroidSurfaceCreateInfoKHR` attachment, low-latency `MAILBOX`/`IMMEDIATE` present modes, `VK_IMAGE_USAGE_TRANSFER_SRC_BIT` for Flashback, and `VK_KHR_external_memory_fd` / `VK_KHR_external_semaphore_fd` interop for Voxy.
-            - **Sodium, Iris, ImmediatelyFast, 3D Skin Layers, Flashback & Voxy GL 4.6:** MobileGlues / Zink over Vulkan 1.4 (`MESA_GL_VERSION_OVERRIDE=4.6`, `MESA_GLSL_VERSION_OVERRIDE=460`), `GL_ARB_buffer_storage` / `glMapBufferRange` / `GL_ARB_multi_draw_indirect` guards, `glFinish` stall mitigation, PBO `GL_PACK_ALIGNMENT=1` readbacks, MRT `>= 8`, and lazy EGL plugin forwarding.
-            - **big.LITTLE Affinity, Off-Heap LMK Guard & e4mc Sockets:** Prime/Performance vs Efficiency/Mid core routing (`C2ME` / `e4mc` on Efficiency/Mid; Render / `Lithium` / `EntityCulling` on Prime/Performance), page-aligned `mmap` + `MADV_HUGEPAGE` / `MADV_WILLNEED` / `MADV_DONTNEED`, `mallopt` memory purge, and `SO_SNDBUF`/`SO_RCVBUF`/`TCP_NODELAY` socket tuning.
+            ### Downloads
+            - **For Players / Normal Users:** `LibreMobile-v${{ env.VERSION }}-Plugin-arm64-v8a.apk` — Installable renderer plugin APK (`org.libre.mobile.renderer`, `fclPlugin` + `zalithRendererPlugin`) for **LibreLauncher**, **ZalithLauncher**, **Fold Craft Launcher (FCL)**, and **MojoLauncher**.
+            - **For Launcher Developers (Gradle):** `libremobile-v${{ env.VERSION }}-android.aar` — Drop-in Android Library AAR bundling `libremobile.so`, `assets/compat/list.txt`, and `org.libre.mobile.sdk.LibreMobileSdk`.
+            - **For Launcher Developers (C/C++/Custom):** `LibreMobile-v${{ env.VERSION }}-SDK-arm64-v8a.zip` — Standalone developer archive with `libremobile.so`, public C/C++ headers (`libremobile.h`, `libremobile_caps.h`), `compat/list.txt`, Java helper, plugin metadata snippet, and `SDK_INTEGRATION.md`.
+            - **Standalone Binary & Checksums:** `libremobile-v${{ env.VERSION }}-arm64-v8a.so` and `SHA256SUMS.txt`.
+
+            ### Highlights
+            - **LibreMobile Layers of Compatibility (Layer 1 + Layer 2):** Decoupled atomic `uint64_t` capability bitmask (`CAP_EXT_COMPUTE_EMULATION`, `CAP_FBO_BLIT_MULTISAMPLE_FALLBACK`, `CAP_IMMEDIATE_MODE_LINE_SMOOTH`, `CAP_POLYGON_OFFSET_FIX`, `CAP_FORCE_CORE_PROFILE_330`, `CAP_IGNORE_UNSUPPORTED_DSA`) paired with `compat/list.txt` (`RULE_V1`) rules for Sodium 0.6.x–0.9.x Beta, Iris, Flashback, ReplayMod, Axiom, WorldEdit, and Distant Horizons.
+            - **Dual OpenGL & Vulkan F3 Telemetry:** Thread-safe `LibreMobile-${{ env.VERSION }} (<backend>)` OpenGL branding and idempotent `LibreMobile-${{ env.VERSION }} | <GPU>` Vulkan branding.
+            - **Android 15/16 Ready:** Compiled with `-Wl,-z,max-page-size=16384` 16 KB ELF page alignment, `-Oz` + LTO, and stripped symbols.
+            - **Vulkan 1.4 Fast-Path & GL 4.6 Bridge:** Direct VulkanMod ICD bypass, MobileGlues / Zink GL 4.6 bridge, big.LITTLE core affinity, ADPF frame reporting, and off-heap memory trimming.
           files: |
-            out/arm64-v8a/libremobile.so
-            out/LibreMobilePlugin-v2.60-arm64-v8a.apk
+            out/LibreMobile-v${{ env.VERSION }}-Plugin-arm64-v8a.apk
+            out/libremobile-v${{ env.VERSION }}-android.aar
+            out/LibreMobile-v${{ env.VERSION }}-SDK-arm64-v8a.zip
+            out/libremobile-v${{ env.VERSION }}-arm64-v8a.so
+            out/SHA256SUMS.txt

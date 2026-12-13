@@ -1,6 +1,7 @@
 #include "libremobile_internal.h"
 
 #include <android/native_window.h>
+#include <atomic>
 #include <dlfcn.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -20,6 +21,7 @@ using PFN_MOJOEXEC_ACQ_HANDLE = void* (*)(void);
 pthread_mutex_t g_mojo_mutex = PTHREAD_MUTEX_INITIALIZER;
 PFN_MOJOEXEC_ACQ_HANDLE g_pfn_mojoexec_acq_egl = nullptr;
 PFN_MOJOEXEC_ACQ_HANDLE g_pfn_mojoexec_acq_vulkan = nullptr;
+std::atomic<uint64_t> g_capability_mask{0};
 
 const uint16_t kFlagshipSocIds[] = {
     339, 356, 361, 362, 367, 393, 400, 415, 439, 456, 457, 459, 482,
@@ -125,12 +127,12 @@ void resolve_mojoexec_symbols_locked() {
 }
 
 void set_gl_compat_env_flags() {
-    setenv("allow_higher_compat_version", "true", 1);
-    setenv("allow_glsl_extension_directive_midshader", "true", 1);
-    setenv("allow_glsl_builtin_variable_redeclaration", "true", 1);
-    setenv("allow_glsl_cross_stage_interpolation_mismatch", "true", 1);
-    setenv("allow_glsl_layout_qualifier_on_function_parameters", "true", 1);
-    setenv("force_glsl_extensions_warn", "true", 1);
+    setenv("allow_higher_compat_version", "true", 0);
+    setenv("allow_glsl_extension_directive_midshader", "true", 0);
+    setenv("allow_glsl_builtin_variable_redeclaration", "true", 0);
+    setenv("allow_glsl_cross_stage_interpolation_mismatch", "true", 0);
+    setenv("allow_glsl_layout_qualifier_on_function_parameters", "true", 0);
+    setenv("force_glsl_extensions_warn", "true", 0);
 
     setenv("MESA_DISK_CACHE_SINGLE_FILE", "1", 0);
     setenv("MESA_SHADER_CACHE_MAX_SIZE", "2048M", 0);
@@ -180,7 +182,7 @@ void set_gl_compat_env_flags() {
            "+GL_ARB_get_program_binary "
            "+GL_ARB_texture_view "
            "+GL_ARB_enhanced_layouts "
-           "+GL_ARB_ES3_compatibility", 1);
+           "+GL_ARB_ES3_compatibility", 0);
 }
 
 void set_mod_compat_hints(uint32_t mods) {
@@ -276,6 +278,7 @@ void* acquire_mojoexec_vulkan_handle() {
 
 __attribute__((constructor))
 void libre_on_library_load() {
+    LibreMobile_InitCapabilitiesFromEnv();
     ensure_perf_mods_scanned_before_init();
     uint32_t mods = __atomic_load_n(&active_perf_mods, __ATOMIC_ACQUIRE);
     if (mods == LIBRE_MOD_NONE) return;
@@ -299,6 +302,29 @@ void libre_on_library_load() {
 
 LIBRE_EXPORT const char* libre_get_version(void) {
     return LIBRE_MOBILE_VERSION_STR;
+}
+
+LIBRE_EXPORT void LibreMobile_SetCapabilityMask(uint64_t mask) {
+    libre::g_capability_mask.store(mask, std::memory_order_release);
+}
+
+LIBRE_EXPORT uint64_t LibreMobile_GetActiveCapabilities(void) {
+    return libre::g_capability_mask.load(std::memory_order_acquire);
+}
+
+LIBRE_EXPORT uint64_t LibreMobile_InitCapabilitiesFromEnv(void) {
+    const char* mask_env = getenv("LIBREMOBILE_CAP_MASK");
+    if (mask_env && mask_env[0] != '\0') {
+        char* endptr = nullptr;
+        unsigned long long parsed = strtoull(mask_env, &endptr, 0);
+        if (endptr != mask_env) {
+            uint64_t prev = libre::g_capability_mask.load(std::memory_order_acquire);
+            uint64_t merged = prev | static_cast<uint64_t>(parsed);
+            libre::g_capability_mask.store(merged, std::memory_order_release);
+            return merged;
+        }
+    }
+    return libre::g_capability_mask.load(std::memory_order_acquire);
 }
 
 LIBRE_EXPORT void libre_setup_mod_compat(void) {
@@ -391,9 +417,11 @@ Java_git_artdeell_mojo_game_renderer_impl_LibreMobileRenderSpec_nativeSetupMobil
         return JNI_FALSE;
     }
 
+    uint64_t active_caps = LibreMobile_InitCapabilitiesFromEnv();
     uint32_t mods = __atomic_load_n(&active_perf_mods, __ATOMIC_ACQUIRE);
-    LOGI("Activating Libre Mobile Universal Engine v%s (Adreno=%d, Mali=%d, Xclipse=%d, mods=0x%x)",
-         LIBRE_MOBILE_VERSION_STR, isAdreno, isMali, isXclipse, mods);
+    LOGI("Activating LibreMobile Engine v%s (Adreno=%d, Mali=%d, Xclipse=%d, mods=0x%x, caps=0x%llx)",
+         LIBRE_MOBILE_VERSION_STR, isAdreno, isMali, isXclipse, mods,
+         static_cast<unsigned long long>(active_caps));
 
     libre::make_big_core_affine();
     setpriority(PRIO_PROCESS, 0, -10);
@@ -582,4 +610,23 @@ Java_git_artdeell_mojo_game_renderer_impl_LibreMobileRenderSpec_nativeTuneSocket
     (void)env;
     (void)clazz;
     return libre_tune_socket_fd(static_cast<int>(sockfd)) ? JNI_TRUE : JNI_FALSE;
+}
+
+LIBRE_EXPORT JNIEXPORT void JNICALL
+Java_git_artdeell_mojo_game_renderer_impl_LibreMobileRenderSpec_nativeSetCapabilityMask(
+        JNIEnv *env,
+        jclass clazz,
+        jlong mask) {
+    (void)env;
+    (void)clazz;
+    LibreMobile_SetCapabilityMask(static_cast<uint64_t>(mask));
+}
+
+LIBRE_EXPORT JNIEXPORT jlong JNICALL
+Java_git_artdeell_mojo_game_renderer_impl_LibreMobileRenderSpec_nativeGetActiveCapabilities(
+        JNIEnv *env,
+        jclass clazz) {
+    (void)env;
+    (void)clazz;
+    return static_cast<jlong>(LibreMobile_GetActiveCapabilities());
 }

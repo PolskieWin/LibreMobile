@@ -4,7 +4,8 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT_DIR="${OUT_DIR:-$ROOT_DIR/out}"
 WORK_DIR="${WORK_DIR:-$ROOT_DIR/build-apk}"
-SO_PATH="${1:-$ROOT_DIR/jniLibs/arm64-v8a/libremobile.so}"
+VERSION="${VERSION:-3.80}"
+SO_PATH="${1:-$ROOT_DIR/out/arm64-v8a/libremobile.so}"
 
 if [ ! -f "$SO_PATH" ]; then
     echo "Missing libremobile.so at: $SO_PATH" >&2
@@ -29,7 +30,12 @@ if [ ! -f "$ANDROID_JAR" ]; then
 fi
 
 rm -rf "$WORK_DIR"
-mkdir -p "$WORK_DIR/res_compiled" "$WORK_DIR/gen" "$WORK_DIR/classes" "$WORK_DIR/dex" "$WORK_DIR/apk_root/lib/arm64-v8a" "$OUT_DIR"
+mkdir -p "$WORK_DIR/res_compiled" "$WORK_DIR/gen" "$WORK_DIR/classes" "$WORK_DIR/dex" \
+         "$WORK_DIR/assets/compat" "$WORK_DIR/apk_root/lib/arm64-v8a" "$OUT_DIR"
+
+if [ -f "$ROOT_DIR/compat/list.txt" ]; then
+    cp "$ROOT_DIR/compat/list.txt" "$WORK_DIR/assets/compat/list.txt"
+fi
 
 KEYSTORE="${KEYSTORE:-$HOME/.android/libre-plugin-debug.keystore}"
 KS_ALIAS="${KS_ALIAS:-androiddebugkey}"
@@ -39,13 +45,14 @@ if [ ! -f "$KEYSTORE" ]; then
     keytool -genkeypair -keystore "$KEYSTORE" \
         -storepass "$KS_PASS" -keypass "$KS_PASS" -alias "$KS_ALIAS" \
         -keyalg RSA -keysize 2048 -validity 10000 \
-        -dname "CN=LibreMobile, OU=Libre, O=LibreMobile, C=PL"
+        -dname "CN=LibreMobile, OU=PolskieWin, O=LibreMobile, C=PL"
 fi
 
 aapt2 compile --dir "$ROOT_DIR/src/main/res" -o "$WORK_DIR/res_compiled"
 aapt2 link \
     -o "$WORK_DIR/base.apk" \
     --manifest "$ROOT_DIR/src/main/AndroidManifest.xml" \
+    -A "$WORK_DIR/assets" \
     -I "$ANDROID_JAR" \
     --java "$WORK_DIR/gen" \
     -R "$WORK_DIR/res_compiled"/*.flat \
@@ -70,7 +77,7 @@ cp "$SO_PATH" "$WORK_DIR/apk_root/lib/arm64-v8a/libremobile.so"
 
 zipalign -p -f 4 "$WORK_DIR/packaged_unaligned.apk" "$WORK_DIR/aligned.apk"
 
-FINAL_APK="$OUT_DIR/LibreMobilePlugin-v2.60-arm64-v8a.apk"
+FINAL_APK="$OUT_DIR/LibreMobile-v${VERSION}-Plugin-arm64-v8a.apk"
 apksigner sign \
     --ks "$KEYSTORE" \
     --ks-key-alias "$KS_ALIAS" \

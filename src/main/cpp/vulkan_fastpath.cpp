@@ -71,6 +71,48 @@ PFN_vkEnumerateInstanceVersion g_real_vkEnumerateInstanceVersion = nullptr;
 PFN_vkCreateInstance g_real_vkCreateInstance = nullptr;
 PFN_vkCreateDevice g_real_vkCreateDevice = nullptr;
 PFN_vkDestroyDevice g_real_vkDestroyDevice = nullptr;
+PFN_vkGetPhysicalDeviceProperties g_real_vkGetPhysicalDeviceProperties = nullptr;
+PFN_vkGetPhysicalDeviceProperties2 g_real_vkGetPhysicalDeviceProperties2 = nullptr;
+
+void brand_vk_device_name(char device_name[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE]) {
+    if (!device_name) return;
+    if (strstr(device_name, "LibreMobile-") != nullptr) return;
+    char orig[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE];
+    snprintf(orig, sizeof(orig), "%s", device_name);
+    if (orig[0] != '\0') {
+        snprintf(device_name, VK_MAX_PHYSICAL_DEVICE_NAME_SIZE,
+                 "LibreMobile-%s | %s", LIBRE_MOBILE_VERSION_STR, orig);
+    } else {
+        snprintf(device_name, VK_MAX_PHYSICAL_DEVICE_NAME_SIZE,
+                 "LibreMobile-%s", LIBRE_MOBILE_VERSION_STR);
+    }
+}
+
+void VKAPI_CALL hook_vkGetPhysicalDeviceProperties(
+        VkPhysicalDevice physicalDevice,
+        VkPhysicalDeviceProperties* pProperties) {
+    pthread_mutex_lock(&g_vk_mutex);
+    PFN_vkGetPhysicalDeviceProperties fn = g_real_vkGetPhysicalDeviceProperties;
+    pthread_mutex_unlock(&g_vk_mutex);
+    if (!fn) return;
+    fn(physicalDevice, pProperties);
+    if (pProperties) {
+        brand_vk_device_name(pProperties->deviceName);
+    }
+}
+
+void VKAPI_CALL hook_vkGetPhysicalDeviceProperties2(
+        VkPhysicalDevice physicalDevice,
+        VkPhysicalDeviceProperties2* pProperties) {
+    pthread_mutex_lock(&g_vk_mutex);
+    PFN_vkGetPhysicalDeviceProperties2 fn = g_real_vkGetPhysicalDeviceProperties2;
+    pthread_mutex_unlock(&g_vk_mutex);
+    if (!fn) return;
+    fn(physicalDevice, pProperties);
+    if (pProperties) {
+        brand_vk_device_name(pProperties->properties.deviceName);
+    }
+}
 
 uint32_t g_negotiated_vk_version = 0;
 VkPresentModeKHR g_preferred_present_mode = VK_PRESENT_MODE_FIFO_KHR;
@@ -856,6 +898,19 @@ PFN_vkVoidFunction VKAPI_CALL dispatch_instance_proc(VkInstance instance, const 
         pthread_mutex_unlock(&g_vk_mutex);
         return reinterpret_cast<PFN_vkVoidFunction>(&hook_vkDestroyDevice);
     }
+    if (strcmp(pName, "vkGetPhysicalDeviceProperties") == 0) {
+        pthread_mutex_lock(&g_vk_mutex);
+        g_real_vkGetPhysicalDeviceProperties = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(fn);
+        pthread_mutex_unlock(&g_vk_mutex);
+        return reinterpret_cast<PFN_vkVoidFunction>(&hook_vkGetPhysicalDeviceProperties);
+    }
+    if (strcmp(pName, "vkGetPhysicalDeviceProperties2") == 0 ||
+        strcmp(pName, "vkGetPhysicalDeviceProperties2KHR") == 0) {
+        pthread_mutex_lock(&g_vk_mutex);
+        g_real_vkGetPhysicalDeviceProperties2 = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(fn);
+        pthread_mutex_unlock(&g_vk_mutex);
+        return reinterpret_cast<PFN_vkVoidFunction>(&hook_vkGetPhysicalDeviceProperties2);
+    }
     if (strcmp(pName, "vkCreateSwapchainKHR") == 0) {
         return reinterpret_cast<PFN_vkVoidFunction>(&hook_vkCreateSwapchainKHR);
     }
@@ -1117,9 +1172,9 @@ LIBRE_EXPORT int libre_vulkan_init_and_attach_window(void* native_window,
     VkApplicationInfo app_info{};
     app_info.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
     app_info.pApplicationName = "LibreMobile";
-    app_info.applicationVersion = VK_MAKE_API_VERSION(0, 2, 40, 0);
+    app_info.applicationVersion = VK_MAKE_API_VERSION(0, 3, 80, 0);
     app_info.pEngineName = "LibreMobile";
-    app_info.engineVersion = VK_MAKE_API_VERSION(0, 2, 40, 0);
+    app_info.engineVersion = VK_MAKE_API_VERSION(0, 3, 80, 0);
     app_info.apiVersion = target_api;
 
     VkInstanceCreateInfo inst_ci{};

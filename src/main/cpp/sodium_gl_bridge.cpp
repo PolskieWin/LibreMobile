@@ -3,6 +3,7 @@
 #include <EGL/egl.h>
 #include <dlfcn.h>
 #include <limits.h>
+#include <math.h>
 #include <pthread.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -24,6 +25,17 @@ constexpr unsigned int kGlShadingLanguageVersion = 0x8B8C;
 constexpr unsigned int kGlPackAlignment = 0x0D05;
 constexpr unsigned int kGlMaxDrawBuffers = 0x8824;
 constexpr unsigned int kGlMaxColorAttachments = 0x8CDF;
+constexpr unsigned int kGlNoError = 0x0000;
+constexpr unsigned int kGlInvalidOperation = 0x0502;
+constexpr unsigned int kGlNearest = 0x2600;
+constexpr unsigned int kGlColorBufferBit = 0x00004000;
+constexpr unsigned int kGlDepthBufferBit = 0x00000100;
+constexpr unsigned int kGlStencilBufferBit = 0x00000400;
+constexpr unsigned int kGlAliasedLineWidthRange = 0x846E;
+constexpr unsigned int kGlTextureFetchBarrierBit = 0x00000008;
+constexpr unsigned int kGlShaderImageAccessBarrierBit = 0x00000020;
+constexpr unsigned int kGlBufferUpdateBarrierBit = 0x00000200;
+constexpr unsigned int kGlShaderStorageBarrierBit = 0x00002000;
 
 constexpr unsigned int kGlMapReadBit = 0x0001;
 constexpr unsigned int kGlMapWriteBit = 0x0002;
@@ -40,10 +52,18 @@ using GLint = int;
 using GLuint = unsigned int;
 using GLsizei = int;
 using GLbitfield = unsigned int;
+using GLfloat = float;
 
 using PFNGLGETSTRINGPROC = const GLubyte* (*)(GLenum);
 using PFNGLGETSTRINGIPROC = const GLubyte* (*)(GLenum, GLint);
 using PFNGLGETINTEGERVPROC = void (*)(GLenum, GLint*);
+using PFNGLGETERRORPROC = GLenum (*)(void);
+using PFNGLGETFLOATVPROC = void (*)(GLenum, GLfloat*);
+using PFNGLDISPATCHCOMPUTEPROC = void (*)(GLuint, GLuint, GLuint);
+using PFNGLMEMORYBARRIERPROC = void (*)(GLbitfield);
+using PFNGLBLITFRAMEBUFFERPROC = void (*)(GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLbitfield, GLenum);
+using PFNGLLINEWIDTHPROC = void (*)(GLfloat);
+using PFNGLPOLYGONOFFSETPROC = void (*)(GLfloat, GLfloat);
 using PFNGLBUFFERSTORAGEPROC = void (*)(GLenum, ptrdiff_t, const void*, GLbitfield);
 using PFNGLNAMEDBUFFERSTORAGEPROC = void (*)(GLuint, ptrdiff_t, const void*, GLbitfield);
 using PFNGLBUFFERDATAPROC = void (*)(GLenum, ptrdiff_t, const void*, GLenum);
@@ -91,6 +111,9 @@ using PFNEGLRELEASETHREADPROC = EGLBoolean (*)(void);
 pthread_once_t g_gl_init_once = PTHREAD_ONCE_INIT;
 pthread_mutex_t g_ext_mutex = PTHREAD_MUTEX_INITIALIZER;
 pthread_mutex_t g_proc_mutex = PTHREAD_MUTEX_INITIALIZER;
+pthread_mutex_t g_brand_mutex = PTHREAD_MUTEX_INITIALIZER;
+char g_branded_renderer[512] = {0};
+char g_branded_version[512] = {0};
 
 bool g_libre_mobile_active = false;
 void* g_current_egl_handle = nullptr;
@@ -116,6 +139,13 @@ PFNGLFLUSHPROC g_real_glFlush = nullptr;
 PFNGLFINISHPROC g_real_glFinish = nullptr;
 PFNGLREADPIXELSPROC g_real_glReadPixels = nullptr;
 PFNGLPIXELSTOREIPROC g_real_glPixelStorei = nullptr;
+PFNGLGETERRORPROC g_real_glGetError = nullptr;
+PFNGLGETFLOATVPROC g_real_glGetFloatv = nullptr;
+PFNGLDISPATCHCOMPUTEPROC g_real_glDispatchCompute = nullptr;
+PFNGLMEMORYBARRIERPROC g_real_glMemoryBarrier = nullptr;
+PFNGLBLITFRAMEBUFFERPROC g_real_glBlitFramebuffer = nullptr;
+PFNGLLINEWIDTHPROC g_real_glLineWidth = nullptr;
+PFNGLPOLYGONOFFSETPROC g_real_glPolygonOffset = nullptr;
 
 bool g_quirks_probed = false;
 bool g_quirk_strip_coherent_fallback = false;
@@ -312,6 +342,13 @@ void refresh_egl_handles() {
 
     if (handle && handle != g_current_egl_handle) {
         g_current_egl_handle = handle;
+        g_real_glGetError = nullptr;
+        g_real_glGetFloatv = nullptr;
+        g_real_glDispatchCompute = nullptr;
+        g_real_glMemoryBarrier = nullptr;
+        g_real_glBlitFramebuffer = nullptr;
+        g_real_glLineWidth = nullptr;
+        g_real_glPolygonOffset = nullptr;
 
         auto egpa = reinterpret_cast<PFNEGLGETPROCADDRESSPROC>(dlsym(handle, "eglGetProcAddress"));
         if (egpa && egpa != reinterpret_cast<PFNEGLGETPROCADDRESSPROC>(&eglGetProcAddress) &&
@@ -541,6 +578,27 @@ void resolve_sodium_gl_procs_locked() {
     if (!g_real_glPixelStorei) {
         g_real_glPixelStorei = reinterpret_cast<PFNGLPIXELSTOREIPROC>(resolve_real_gl_sym("glPixelStorei"));
     }
+    if (!g_real_glGetError) {
+        g_real_glGetError = reinterpret_cast<PFNGLGETERRORPROC>(resolve_real_gl_sym("glGetError"));
+    }
+    if (!g_real_glGetFloatv) {
+        g_real_glGetFloatv = reinterpret_cast<PFNGLGETFLOATVPROC>(resolve_real_gl_sym("glGetFloatv"));
+    }
+    if (!g_real_glDispatchCompute) {
+        g_real_glDispatchCompute = reinterpret_cast<PFNGLDISPATCHCOMPUTEPROC>(resolve_real_gl_sym("glDispatchCompute"));
+    }
+    if (!g_real_glMemoryBarrier) {
+        g_real_glMemoryBarrier = reinterpret_cast<PFNGLMEMORYBARRIERPROC>(resolve_real_gl_sym("glMemoryBarrier"));
+    }
+    if (!g_real_glBlitFramebuffer) {
+        g_real_glBlitFramebuffer = reinterpret_cast<PFNGLBLITFRAMEBUFFERPROC>(resolve_real_gl_sym("glBlitFramebuffer"));
+    }
+    if (!g_real_glLineWidth) {
+        g_real_glLineWidth = reinterpret_cast<PFNGLLINEWIDTHPROC>(resolve_real_gl_sym("glLineWidth"));
+    }
+    if (!g_real_glPolygonOffset) {
+        g_real_glPolygonOffset = reinterpret_cast<PFNGLPOLYGONOFFSETPROC>(resolve_real_gl_sym("glPolygonOffset"));
+    }
 
     if (!g_quirks_probed && (g_real_glGetString || g_real_eglGetProcAddress)) {
         g_quirks_probed = true;
@@ -736,6 +794,101 @@ void guarded_glReadPixels(GLint x, GLint y, GLsizei width, GLsizei height,
     read_fn(x, y, width, height, format, type, pixels);
 }
 
+void guarded_glDispatchCompute(GLuint num_groups_x, GLuint num_groups_y, GLuint num_groups_z) {
+    pthread_mutex_lock(&g_proc_mutex);
+    resolve_sodium_gl_procs_locked();
+    PFNGLDISPATCHCOMPUTEPROC compute_fn = g_real_glDispatchCompute;
+    PFNGLMEMORYBARRIERPROC barrier_fn = g_real_glMemoryBarrier;
+    pthread_mutex_unlock(&g_proc_mutex);
+
+    if (!compute_fn) return;
+    compute_fn(num_groups_x, num_groups_y, num_groups_z);
+    if ((LibreMobile_GetActiveCapabilities() & CAP_EXT_COMPUTE_EMULATION) && barrier_fn) {
+        barrier_fn(kGlShaderImageAccessBarrierBit |
+                   kGlTextureFetchBarrierBit |
+                   kGlBufferUpdateBarrierBit |
+                   kGlShaderStorageBarrierBit);
+    }
+}
+
+void guarded_glBlitFramebuffer(GLint srcX0, GLint srcY0, GLint srcX1, GLint srcY1,
+                               GLint dstX0, GLint dstY0, GLint dstX1, GLint dstY1,
+                               GLbitfield mask, GLenum filter) {
+    pthread_mutex_lock(&g_proc_mutex);
+    resolve_sodium_gl_procs_locked();
+    PFNGLBLITFRAMEBUFFERPROC blit_fn = g_real_glBlitFramebuffer;
+    PFNGLGETERRORPROC err_fn = g_real_glGetError;
+    pthread_mutex_unlock(&g_proc_mutex);
+
+    if (!blit_fn) return;
+    if ((LibreMobile_GetActiveCapabilities() & CAP_FBO_BLIT_MULTISAMPLE_FALLBACK) == 0) {
+        blit_fn(srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1, dstY1, mask, filter);
+        return;
+    }
+
+    if (err_fn) {
+        for (int tries = 0; tries < 16 && err_fn() != kGlNoError; ++tries) {}
+    }
+
+    GLbitfield color_bit = mask & kGlColorBufferBit;
+    GLbitfield ds_bits = mask & (kGlDepthBufferBit | kGlStencilBufferBit);
+    if (color_bit && ds_bits) {
+        blit_fn(srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1, dstY1, color_bit, filter);
+        if (err_fn && err_fn() == kGlInvalidOperation) {
+            blit_fn(srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1, dstY1, color_bit, kGlNearest);
+        }
+        blit_fn(srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1, dstY1, ds_bits, kGlNearest);
+    } else {
+        GLenum safe_filter = ds_bits ? kGlNearest : filter;
+        blit_fn(srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1, dstY1, mask, safe_filter);
+        if (err_fn && err_fn() == kGlInvalidOperation && safe_filter != kGlNearest) {
+            blit_fn(srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1, dstY1, mask, kGlNearest);
+        }
+    }
+    if (err_fn) {
+        for (int tries = 0; tries < 16 && err_fn() != kGlNoError; ++tries) {}
+    }
+}
+
+void guarded_glLineWidth(GLfloat width) {
+    pthread_mutex_lock(&g_proc_mutex);
+    resolve_sodium_gl_procs_locked();
+    PFNGLLINEWIDTHPROC line_fn = g_real_glLineWidth;
+    PFNGLGETFLOATVPROC getf_fn = g_real_glGetFloatv;
+    pthread_mutex_unlock(&g_proc_mutex);
+
+    if (!line_fn) return;
+    if (LibreMobile_GetActiveCapabilities() & CAP_IMMEDIATE_MODE_LINE_SMOOTH) {
+        GLfloat clamped = (width > 0.0f) ? width : 1.0f;
+        GLfloat range[2] = {1.0f, 1.0f};
+        if (getf_fn) {
+            getf_fn(kGlAliasedLineWidthRange, range);
+            if (!(range[0] > 0.0f)) range[0] = 1.0f;
+            if (!(range[1] >= range[0])) range[1] = range[0];
+        }
+        if (clamped < range[0]) clamped = range[0];
+        if (clamped > range[1]) clamped = range[1];
+        line_fn(clamped);
+        return;
+    }
+    line_fn(width);
+}
+
+void guarded_glPolygonOffset(GLfloat factor, GLfloat units) {
+    pthread_mutex_lock(&g_proc_mutex);
+    resolve_sodium_gl_procs_locked();
+    PFNGLPOLYGONOFFSETPROC poly_fn = g_real_glPolygonOffset;
+    pthread_mutex_unlock(&g_proc_mutex);
+
+    if (!poly_fn) return;
+    if (LibreMobile_GetActiveCapabilities() & CAP_POLYGON_OFFSET_FIX) {
+        if (units != 0.0f && fabsf(units) < 2.0f) {
+            units = (units < 0.0f) ? -2.0f : 2.0f;
+        }
+    }
+    poly_fn(factor, units);
+}
+
 void guarded_glMultiDrawElementsIndirect(GLenum mode, GLenum type, const void* indirect,
                                          GLsizei drawcount, GLsizei stride) {
     if (drawcount <= 0 || stride < 0) return;
@@ -921,14 +1074,16 @@ void configure_sodium_gl_backend(int isAdreno, int isMali, int isXclipse) {
     setenv("LIBRE_MOBILE_ACTIVE", "1", 1);
     g_libre_mobile_active = true;
 
-    setenv("MESA_GL_VERSION_OVERRIDE", "4.6", 1);
-    setenv("MESA_GLSL_VERSION_OVERRIDE", "460", 1);
-    setenv("MESA_NO_ERROR", "1", 1);
-    setenv("LIBGL_NOERROR", "1", 1);
-    setenv("glsl_zero_init", "false", 1);
-    setenv("mesa_glthread", "false", 1);
-    setenv("vblank_mode", "0", 1);
-    setenv("LIBRE_UNCAPPED_FPS", "1", 1);
+    setenv("MESA_GL_VERSION_OVERRIDE", "4.6", 0);
+    setenv("MESA_GLSL_VERSION_OVERRIDE", "460", 0);
+    if ((LibreMobile_GetActiveCapabilities() & CAP_FBO_BLIT_MULTISAMPLE_FALLBACK) == 0) {
+        setenv("MESA_NO_ERROR", "1", 0);
+        setenv("LIBGL_NOERROR", "1", 0);
+    }
+    setenv("glsl_zero_init", "false", 0);
+    setenv("mesa_glthread", "false", 0);
+    setenv("vblank_mode", "0", 0);
+    setenv("LIBRE_UNCAPPED_FPS", "1", 0);
 
     if (mods & MOD_IMMEDIATELYFAST) {
         setenv("LIBRE_IMMEDIATELYFAST_FAST_VBO", "1", 1);
@@ -993,11 +1148,51 @@ LIBRE_EXPORT const unsigned char* libre_glGetString(unsigned int name) {
 
     if (!libre::g_libre_mobile_active && libre::is_truthy_env(getenv("LIBRE_MOBILE_ACTIVE"))) {
         libre::g_libre_mobile_active = true;
+        LibreMobile_InitCapabilitiesFromEnv();
     }
 
     if (libre::g_libre_mobile_active && name == libre::kGlRenderer) {
-        static const unsigned char kRenderer[] = "Libre Mobile " LIBRE_MOBILE_VERSION_STR;
-        return kRenderer;
+        const char* raw_c = libre::g_real_glGetString
+                                ? reinterpret_cast<const char*>(libre::g_real_glGetString(libre::kGlRenderer))
+                                : nullptr;
+        pthread_mutex_lock(&libre::g_brand_mutex);
+        if (raw_c && raw_c[0] != '\0') {
+            if (strstr(raw_c, "LibreMobile-") != nullptr) {
+                snprintf(libre::g_branded_renderer, sizeof(libre::g_branded_renderer), "%s", raw_c);
+            } else {
+                snprintf(libre::g_branded_renderer, sizeof(libre::g_branded_renderer),
+                         "LibreMobile-%s (%s)", LIBRE_MOBILE_VERSION_STR, raw_c);
+            }
+        } else {
+            snprintf(libre::g_branded_renderer, sizeof(libre::g_branded_renderer),
+                     "LibreMobile-%s", LIBRE_MOBILE_VERSION_STR);
+        }
+        pthread_mutex_unlock(&libre::g_brand_mutex);
+        return reinterpret_cast<const unsigned char*>(libre::g_branded_renderer);
+    }
+
+    if (libre::g_libre_mobile_active && name == libre::kGlVersion) {
+        const char* raw_c = libre::g_real_glGetString
+                                ? reinterpret_cast<const char*>(libre::g_real_glGetString(libre::kGlVersion))
+                                : nullptr;
+        if (raw_c && raw_c[0] != '\0' && strstr(raw_c, "LibreMobile-") == nullptr) {
+            char lead_ver[32] = "4.6.0";
+            if (raw_c[0] >= '0' && raw_c[0] <= '9') {
+                size_t i = 0;
+                while (raw_c[i] != '\0' && raw_c[i] != ' ' && i < sizeof(lead_ver) - 1) {
+                    lead_ver[i] = raw_c[i];
+                    i++;
+                }
+                lead_ver[i] = '\0';
+            } else if (LibreMobile_GetActiveCapabilities() & CAP_FORCE_CORE_PROFILE_330) {
+                snprintf(lead_ver, sizeof(lead_ver), "3.3.0");
+            }
+            pthread_mutex_lock(&libre::g_brand_mutex);
+            snprintf(libre::g_branded_version, sizeof(libre::g_branded_version),
+                     "%s LibreMobile-%s (%s)", lead_ver, LIBRE_MOBILE_VERSION_STR, raw_c);
+            pthread_mutex_unlock(&libre::g_brand_mutex);
+            return reinterpret_cast<const unsigned char*>(libre::g_branded_version);
+        }
     }
 
     if (name == libre::kGlExtensions) {
@@ -1032,15 +1227,15 @@ LIBRE_EXPORT const unsigned char* libre_glGetString(unsigned int name) {
         return kVendor;
     }
     if (name == libre::kGlRenderer) {
-        static const unsigned char kRendererFb[] = "Libre Mobile " LIBRE_MOBILE_VERSION_STR;
+        static const unsigned char kRendererFb[] = "LibreMobile-" LIBRE_MOBILE_VERSION_STR;
         return kRendererFb;
     }
     if (name == libre::kGlVersion) {
-        static const unsigned char kVersion[] = "4.6.0 Libre Mobile " LIBRE_MOBILE_VERSION_STR;
+        static const unsigned char kVersion[] = "4.6.0 LibreMobile-" LIBRE_MOBILE_VERSION_STR;
         return kVersion;
     }
     if (name == libre::kGlShadingLanguageVersion) {
-        static const unsigned char kGlsl[] = "4.60 Libre Mobile " LIBRE_MOBILE_VERSION_STR;
+        static const unsigned char kGlsl[] = "4.60 LibreMobile-" LIBRE_MOBILE_VERSION_STR;
         return kGlsl;
     }
     static const unsigned char kEmpty[] = "";
@@ -1202,6 +1397,37 @@ LIBRE_EXPORT void* libre_eglGetProcAddress(const char* procname) {
         bool available = (libre::g_real_glReadPixels != nullptr);
         pthread_mutex_unlock(&libre::g_proc_mutex);
         if (available) return reinterpret_cast<void*>(&libre::guarded_glReadPixels);
+    }
+    {
+        uint64_t caps = LibreMobile_GetActiveCapabilities();
+        if ((caps & CAP_EXT_COMPUTE_EMULATION) && strcmp(procname, "glDispatchCompute") == 0) {
+            pthread_mutex_lock(&libre::g_proc_mutex);
+            libre::resolve_sodium_gl_procs_locked();
+            bool available = (libre::g_real_glDispatchCompute != nullptr);
+            pthread_mutex_unlock(&libre::g_proc_mutex);
+            if (available) return reinterpret_cast<void*>(&libre::guarded_glDispatchCompute);
+        }
+        if ((caps & CAP_FBO_BLIT_MULTISAMPLE_FALLBACK) && strcmp(procname, "glBlitFramebuffer") == 0) {
+            pthread_mutex_lock(&libre::g_proc_mutex);
+            libre::resolve_sodium_gl_procs_locked();
+            bool available = (libre::g_real_glBlitFramebuffer != nullptr);
+            pthread_mutex_unlock(&libre::g_proc_mutex);
+            if (available) return reinterpret_cast<void*>(&libre::guarded_glBlitFramebuffer);
+        }
+        if ((caps & CAP_IMMEDIATE_MODE_LINE_SMOOTH) && strcmp(procname, "glLineWidth") == 0) {
+            pthread_mutex_lock(&libre::g_proc_mutex);
+            libre::resolve_sodium_gl_procs_locked();
+            bool available = (libre::g_real_glLineWidth != nullptr);
+            pthread_mutex_unlock(&libre::g_proc_mutex);
+            if (available) return reinterpret_cast<void*>(&libre::guarded_glLineWidth);
+        }
+        if ((caps & CAP_POLYGON_OFFSET_FIX) && strcmp(procname, "glPolygonOffset") == 0) {
+            pthread_mutex_lock(&libre::g_proc_mutex);
+            libre::resolve_sodium_gl_procs_locked();
+            bool available = (libre::g_real_glPolygonOffset != nullptr);
+            pthread_mutex_unlock(&libre::g_proc_mutex);
+            if (available) return reinterpret_cast<void*>(&libre::guarded_glPolygonOffset);
+        }
     }
     if (strcmp(procname, "glMultiDrawElementsIndirect") == 0) {
         pthread_mutex_lock(&libre::g_proc_mutex);

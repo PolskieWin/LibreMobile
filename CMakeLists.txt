@@ -42,6 +42,7 @@ target_link_options(remobile PRIVATE
     -Wl,--gc-sections
     -Wl,--strip-all
     -Wl,--no-undefined
+    -Wl,-z,max-page-size=16384
     -Wl,-soname,libremobile.so
 )
 

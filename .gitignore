@@ -1,5 +1,7 @@
 build-*/
 out/
 *.apk
+*.aar
+*.zip
 *.idsig
 website10.txt

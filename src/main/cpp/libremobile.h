@@ -3,6 +3,7 @@
 #include <jni.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "libremobile_caps.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -146,6 +147,17 @@ Java_git_artdeell_mojo_game_renderer_impl_LibreMobileRenderSpec_nativeTuneSocket
         JNIEnv *env,
         jclass clazz,
         jint sockfd);
+
+JNIEXPORT void JNICALL
+Java_git_artdeell_mojo_game_renderer_impl_LibreMobileRenderSpec_nativeSetCapabilityMask(
+        JNIEnv *env,
+        jclass clazz,
+        jlong mask);
+
+JNIEXPORT jlong JNICALL
+Java_git_artdeell_mojo_game_renderer_impl_LibreMobileRenderSpec_nativeGetActiveCapabilities(
+        JNIEnv *env,
+        jclass clazz);
 
 #ifdef __cplusplus
 }

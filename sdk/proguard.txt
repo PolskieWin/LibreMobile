@@ -1,0 +1,4 @@
+-keep class org.libre.mobile.sdk.** { *; }
+-keep class git.artdeell.mojo.game.renderer.impl.LibreMobileRenderSpec {
+    native <methods>;
+}
