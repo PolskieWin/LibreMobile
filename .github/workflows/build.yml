@@ -18,6 +18,8 @@ on:
 
 permissions:
   contents: write
+  id-token: write
+  attestations: write
 
 jobs:
   build:
@@ -141,6 +143,16 @@ jobs:
             out/libremobile-v${{ env.VERSION }}-arm64-v8a.so
             out/SHA256SUMS.txt
           if-no-files-found: error
+
+      - name: Attest build provenance for release artifacts
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.create_release)
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            out/LibreMobile-v${{ env.VERSION }}-Plugin-arm64-v8a.apk
+            out/libremobile-v${{ env.VERSION }}-android.aar
+            out/LibreMobile-v${{ env.VERSION }}-SDK-arm64-v8a.zip
+            out/libremobile-v${{ env.VERSION }}-arm64-v8a.so
 
       - name: Publish GitHub Release on tag push
         if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.create_release)

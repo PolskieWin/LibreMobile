@@ -58,6 +58,19 @@ LibreMobile keeps native graphics hooks completely decoupled from hardcoded mod 
 0B:15:42:07:E6:75:13:31:57:CE:08:3B:32:5C:64:4B:11:6B:46:5C:C4:B0:C3:E8:01:AC:30:1B:67:7D:9D:97
 ```
 
+### Verify Authenticity (Avoid Fake / Trojan Builds)
+Only download LibreMobile from `https://github.com/PolskieWin/LibreMobile/releases`. Before installing or bundling, verify checksums, APK signature, and GitHub build provenance:
+```bash
+# 1. Verify file checksums
+sha256sum -c SHA256SUMS.txt
+
+# 2. Verify Plugin APK signing certificate matches the official SHA-256 above
+apksigner verify --print-certs LibreMobile-v3.80-Plugin-arm64-v8a.apk
+
+# 3. Verify cryptographic GitHub Actions build provenance (requires GitHub CLI)
+gh attestation verify LibreMobile-v3.80-Plugin-arm64-v8a.apk --owner PolskieWin
+```
+
 ---
 
 ## For Launcher Developers: Adding LibreMobile to Your Launcher

@@ -4,4 +4,8 @@ out/
 *.aar
 *.zip
 *.idsig
+*.jks
+*.keystore
+*.p12
+*.env
 website10.txt
