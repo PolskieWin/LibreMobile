@@ -212,33 +212,37 @@ void apply_common_gl_optimizations(int isAdreno, int isMali, int isXclipse) {
 }
 
 void apply_gpu_profile(int isAdreno, int isMali, int isXclipse) {
+    const char* force_vsync = getenv("FORCE_VSYNC");
+    bool vsync_forced = force_vsync && (strcmp(force_vsync, "1") == 0 || strcasecmp(force_vsync, "true") == 0);
+    const char* present_mode = vsync_forced ? "fifo" : "mailbox";
+
     if (isAdreno) {
         bool isFlagship = detect_is_flagship_adreno();
         bool is7xx8xx = detect_is_adreno_7xx_8xx();
-        LOGI("Configuring %s Turnip profile (7xx/8xx=%d)",
-             isFlagship ? "Flagship Tuned" : "Mid-Range Standard", is7xx8xx);
-        setenv("MESA_VK_WSI_PRESENT_MODE", "mailbox", 1);
+        LOGI("Configuring %s Turnip profile (7xx/8xx=%d, present=%s)",
+             isFlagship ? "Flagship Tuned" : "Mid-Range Standard", is7xx8xx, present_mode);
+        setenv("MESA_VK_WSI_PRESENT_MODE", present_mode, 0);
         unsetenv("FD_DEV_FEATURES");
         const char* existing_tu = getenv("TU_DEBUG");
         if (!existing_tu || existing_tu[0] == '\0') {
             unsetenv("TU_DEBUG");
         }
     } else if (isMali) {
-        LOGI("Configuring MediaTek / ARM Mali-Immortalis profile");
+        LOGI("Configuring MediaTek / ARM Mali-Immortalis profile (present=%s)", present_mode);
         unsetenv("FD_DEV_FEATURES");
         unsetenv("TU_DEBUG");
-        setenv("MESA_VK_WSI_PRESENT_MODE", "mailbox", 0);
+        setenv("MESA_VK_WSI_PRESENT_MODE", present_mode, 0);
         setenv("ZINK_DEBUG", "compact", 0);
     } else if (isXclipse) {
-        LOGI("Configuring Samsung Xclipse profile");
+        LOGI("Configuring Samsung Xclipse profile (present=%s)", present_mode);
         unsetenv("FD_DEV_FEATURES");
         unsetenv("TU_DEBUG");
-        setenv("MESA_VK_WSI_PRESENT_MODE", "mailbox", 1);
+        setenv("MESA_VK_WSI_PRESENT_MODE", present_mode, 0);
         setenv("RADV_DEBUG", "nocompact", 0);
     } else {
         unsetenv("FD_DEV_FEATURES");
         unsetenv("TU_DEBUG");
-        setenv("MESA_VK_WSI_PRESENT_MODE", "mailbox", 1);
+        setenv("MESA_VK_WSI_PRESENT_MODE", present_mode, 0);
     }
 }
 
