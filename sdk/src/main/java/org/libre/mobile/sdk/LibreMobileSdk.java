@@ -16,7 +16,7 @@ import java.util.Map;
  * into Android Minecraft: Java Edition launchers.
  */
 public final class LibreMobileSdk {
-    public static final String VERSION = "3.80";
+    public static final String VERSION = "4.00";
     public static final String LIBRARY_NAME = "remobile";
     public static final String LIBRARY_FILENAME = "libremobile.so";
     public static final String COMPAT_ASSET_PATH = "compat/list.txt";
@@ -76,6 +76,7 @@ public final class LibreMobileSdk {
         env.put("MESA_GLSL_VERSION_OVERRIDE", "460");
         env.put("MESA_GL_VERSION_OVERRIDE", "4.6");
         env.put("mesa_glthread", "false");
+        env.put("MESA_DISK_CACHE_SINGLE_FILE", "1");
         env.put("vblank_mode", "0");
         env.put("ZINK_DESCRIPTORS", "auto");
         env.put("allow_higher_compat_version", "true");

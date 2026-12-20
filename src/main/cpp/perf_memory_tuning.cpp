@@ -178,24 +178,15 @@ void create_topology_masks_locked() {
     unsigned int eff_count = 0;
 
     if (corecnt > 0 && max_freq > 0) {
-        unsigned long threshold = (min_freq != ~0UL && max_freq > min_freq)
-                                      ? (min_freq + (max_freq - min_freq) / 2)
-                                      : max_freq;
-        bool has_three_tiers = false;
+        bool has_heterogeneous = (min_freq != ~0UL && max_freq > min_freq);
         for (unsigned int i = 0; i < corecnt; ++i) {
-            if (core_freq[i] > min_freq && core_freq[i] < max_freq) {
-                has_three_tiers = true;
-                break;
-            }
-        }
-
-        for (unsigned int i = 0; i < corecnt; ++i) {
-            if (core_freq[i] >= threshold && core_freq[i] > 0) {
+            if (core_freq[i] == 0) continue;
+            // Include all non-efficiency (big + prime) cores on 1+3+4 / 2+6 / 4+4 Snapdragon & MediaTek SoCs
+            if (!has_heterogeneous || core_freq[i] > min_freq) {
                 CPU_SET(i, &g_perf_affinity_set);
                 ++perf_count;
             }
-            bool is_eff = has_three_tiers ? (core_freq[i] < max_freq) : (core_freq[i] < threshold);
-            if (is_eff && core_freq[i] > 0) {
+            if (has_heterogeneous && core_freq[i] == min_freq) {
                 CPU_SET(i, &g_eff_affinity_set);
                 ++eff_count;
             }
@@ -429,21 +420,38 @@ void report_adpf_swap_internal() {
     clock_gettime(CLOCK_MONOTONIC, &now);
     int32_t tid = get_current_tid();
 
+    static int32_t g_adpf_candidate_tid = 0;
+    static int g_adpf_candidate_swaps = 0;
     pthread_mutex_lock(&g_adpf_mutex);
     if (g_pfn_createSession && g_adpf_manager) {
         if (!g_adpf_session_attempted) {
             g_adpf_session_attempted = true;
             g_adpf_session_tid = tid;
+            g_adpf_candidate_tid = 0;
+            g_adpf_candidate_swaps = 0;
             g_adpf_session = g_pfn_createSession(g_adpf_manager, &tid, 1, g_adpf_target_duration_ns);
         } else if (tid != g_adpf_session_tid && g_pfn_closeSession) {
-            if (g_adpf_session) {
-                g_pfn_closeSession(g_adpf_session);
-                g_adpf_session = nullptr;
+            if (tid == g_adpf_candidate_tid) {
+                g_adpf_candidate_swaps++;
+            } else {
+                g_adpf_candidate_tid = tid;
+                g_adpf_candidate_swaps = 1;
             }
-            g_adpf_session_tid = tid;
-            g_adpf_session = g_pfn_createSession(g_adpf_manager, &tid, 1, g_adpf_target_duration_ns);
-            g_last_swap_time.tv_sec = 0;
-            g_last_swap_time.tv_nsec = 0;
+            if (g_adpf_candidate_swaps >= 10) {
+                if (g_adpf_session) {
+                    g_pfn_closeSession(g_adpf_session);
+                    g_adpf_session = nullptr;
+                }
+                g_adpf_session_tid = tid;
+                g_adpf_candidate_tid = 0;
+                g_adpf_candidate_swaps = 0;
+                g_adpf_session = g_pfn_createSession(g_adpf_manager, &tid, 1, g_adpf_target_duration_ns);
+                g_last_swap_time.tv_sec = 0;
+                g_last_swap_time.tv_nsec = 0;
+            }
+        } else {
+            g_adpf_candidate_tid = 0;
+            g_adpf_candidate_swaps = 0;
         }
     }
 
@@ -473,7 +481,9 @@ void report_adpf_swap_internal() {
             g_pfn_reportActualWorkDuration(g_adpf_session, dur);
         }
     }
-    g_last_swap_time = now;
+    if (tid == g_adpf_session_tid) {
+        g_last_swap_time = now;
+    }
     pthread_mutex_unlock(&g_adpf_mutex);
 }
 

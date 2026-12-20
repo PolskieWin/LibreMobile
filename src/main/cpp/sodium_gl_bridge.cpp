@@ -75,6 +75,9 @@ using PFNGLDRAWELEMENTSINDIRECTPROC = void (*)(GLenum, GLenum, const void*);
 using PFNGLDRAWARRAYSINDIRECTPROC = void (*)(GLenum, const void*);
 using PFNGLFLUSHPROC = void (*)(void);
 using PFNGLFINISHPROC = void (*)(void);
+using PFNGLCLEARPROC = void (*)(GLbitfield);
+using PFNGLCLEARCOLORPROC = void (*)(GLfloat, GLfloat, GLfloat, GLfloat);
+using PFNGLVIEWPORTPROC = void (*)(GLint, GLint, GLsizei, GLsizei);
 using PFNGLREADPIXELSPROC = void (*)(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void*);
 using PFNGLPIXELSTOREIPROC = void (*)(GLenum, GLint);
 
@@ -89,8 +92,15 @@ using PFNEGLGETCONFIGATTRIBPROC = EGLBoolean (*)(EGLDisplay, EGLConfig, EGLint, 
 using PFNEGLCREATEWINDOWSURFACEPROC = EGLSurface (*)(EGLDisplay, EGLConfig, EGLNativeWindowType, const EGLint*);
 using PFNEGLCREATEPLATFORMWINDOWSURFACEPROC = EGLSurface (*)(EGLDisplay, EGLConfig, void*, const EGLAttrib*);
 using PFNEGLCREATEPBUFFERSURFACEPROC = EGLSurface (*)(EGLDisplay, EGLConfig, const EGLint*);
+using PFNEGLCREATEPIXMAPSURFACEPROC = EGLSurface (*)(EGLDisplay, EGLConfig, EGLNativePixmapType, const EGLint*);
+using PFNEGLCREATEPBUFFERFROMCLIENTBUFFERPROC = EGLSurface (*)(EGLDisplay, EGLenum, EGLClientBuffer, EGLConfig, const EGLint*);
+using PFNEGLCREATEPLATFORMPIXMAPSURFACEPROC = EGLSurface (*)(EGLDisplay, EGLConfig, void*, const EGLAttrib*);
 using PFNEGLDESTROYSURFACEPROC = EGLBoolean (*)(EGLDisplay, EGLSurface);
 using PFNEGLQUERYSURFACEPROC = EGLBoolean (*)(EGLDisplay, EGLSurface, EGLint, EGLint*);
+using PFNEGLSURFACEATTRIBPROC = EGLBoolean (*)(EGLDisplay, EGLSurface, EGLint, EGLint);
+using PFNEGLBINDTEXIMAGEPROC = EGLBoolean (*)(EGLDisplay, EGLSurface, EGLint);
+using PFNEGLRELEASETEXIMAGEPROC = EGLBoolean (*)(EGLDisplay, EGLSurface, EGLint);
+using PFNEGLCOPYBUFFERSPROC = EGLBoolean (*)(EGLDisplay, EGLSurface, EGLNativePixmapType);
 using PFNEGLBINDAPIPROC = EGLBoolean (*)(EGLenum);
 using PFNEGLQUERYAPIPROC = EGLenum (*)(void);
 using PFNEGLWAITCLIENTPROC = EGLBoolean (*)(void);
@@ -107,6 +117,13 @@ using PFNEGLSWAPBUFFERSPROC = EGLBoolean (*)(EGLDisplay, EGLSurface);
 using PFNEGLSWAPINTERVALPROC = EGLBoolean (*)(EGLDisplay, EGLint);
 using PFNEGLGETERRORPROC = EGLint (*)(void);
 using PFNEGLRELEASETHREADPROC = EGLBoolean (*)(void);
+using PFNEGLCREATESYNCPROC = void* (*)(EGLDisplay, EGLenum, const EGLAttrib*);
+using PFNEGLDESTROYSYNCPROC = EGLBoolean (*)(EGLDisplay, void*);
+using PFNEGLCLIENTWAITSYNCPROC = EGLint (*)(EGLDisplay, void*, EGLint, uint64_t);
+using PFNEGLGETSYNCATTRIBPROC = EGLBoolean (*)(EGLDisplay, void*, EGLint, EGLAttrib*);
+using PFNEGLWAITSYNCPROC = EGLBoolean (*)(EGLDisplay, void*, EGLint);
+using PFNEGLCREATEIMAGEPROC = void* (*)(EGLDisplay, EGLContext, EGLenum, EGLClientBuffer, const EGLAttrib*);
+using PFNEGLDESTROYIMAGEPROC = EGLBoolean (*)(EGLDisplay, void*);
 
 pthread_once_t g_gl_init_once = PTHREAD_ONCE_INIT;
 pthread_mutex_t g_ext_mutex = PTHREAD_MUTEX_INITIALIZER;
@@ -117,6 +134,27 @@ char g_branded_version[512] = {0};
 
 bool g_libre_mobile_active = false;
 void* g_current_egl_handle = nullptr;
+void* g_system_gles_handle = nullptr;
+
+void* acquire_system_gles_handle() {
+    void* h = __atomic_load_n(&g_system_gles_handle, __ATOMIC_ACQUIRE);
+    if (h) return h;
+    static const char* const kCandidates[] = {
+        "libGLESv3.so",
+        "libGLESv2.so",
+        "libGL.so.1",
+        "libGL.so"
+    };
+    for (const char* soname : kCandidates) {
+        h = dlopen(soname, RTLD_NOLOAD);
+        if (!h) h = dlopen(soname, RTLD_NOW | RTLD_LOCAL);
+        if (h) {
+            __atomic_store_n(&g_system_gles_handle, h, __ATOMIC_RELEASE);
+            return h;
+        }
+    }
+    return nullptr;
+}
 
 PFNGLGETSTRINGPROC g_real_glGetString = nullptr;
 PFNGLGETSTRINGIPROC g_real_glGetStringi = nullptr;
@@ -137,6 +175,9 @@ PFNGLDRAWELEMENTSINDIRECTPROC g_real_glDrawElementsIndirect = nullptr;
 PFNGLDRAWARRAYSINDIRECTPROC g_real_glDrawArraysIndirect = nullptr;
 PFNGLFLUSHPROC g_real_glFlush = nullptr;
 PFNGLFINISHPROC g_real_glFinish = nullptr;
+PFNGLCLEARPROC g_real_glClear = nullptr;
+PFNGLCLEARCOLORPROC g_real_glClearColor = nullptr;
+PFNGLVIEWPORTPROC g_real_glViewport = nullptr;
 PFNGLREADPIXELSPROC g_real_glReadPixels = nullptr;
 PFNGLPIXELSTOREIPROC g_real_glPixelStorei = nullptr;
 PFNGLGETERRORPROC g_real_glGetError = nullptr;
@@ -304,10 +345,12 @@ void* resolve_real_gl_sym(const char* name) {
         void* p = dlsym(g_current_egl_handle, name);
         if (p) return p;
     }
-    void* handles[3] = {
+    void* handles[5] = {
         dlopen("libGL.so", RTLD_NOLOAD),
         dlopen("libGL.so.1", RTLD_NOLOAD),
-        dlopen("libGLESv2.so", RTLD_NOLOAD)
+        dlopen("libGLESv3.so", RTLD_NOLOAD),
+        dlopen("libGLESv2.so", RTLD_NOLOAD),
+        acquire_system_gles_handle()
     };
     for (void* h : handles) {
         if (!h || handle_belongs_to_self(h)) continue;
@@ -327,7 +370,6 @@ void refresh_egl_handles() {
     if (!handle) handle = dlopen("libEGL_mesa.so", RTLD_NOLOAD);
     if (!handle) handle = dlopen("libmobileglues.so", RTLD_NOLOAD);
     if (!handle) handle = dlopen("libGL.so.1", RTLD_NOLOAD);
-    if (!handle) handle = dlopen("libEGL.so", RTLD_NOLOAD);
     if (handle_belongs_to_self(handle)) handle = nullptr;
 
     if (!handle) {
@@ -337,12 +379,25 @@ void refresh_egl_handles() {
         }
         if (!handle) handle = try_open_egl_in_search_dirs("libEGL_mesa.so");
         if (!handle) handle = try_open_egl_in_search_dirs("libmobileglues.so");
-        if (!handle) handle = try_open_egl_in_search_dirs("libEGL.so");
     }
 
-    if (handle && handle != g_current_egl_handle) {
+    // System libEGL.so is strictly the last resort so Mesa/MobileGlues/LIBRE_REAL_EGL always win
+    if (!handle) handle = dlopen("libEGL.so", RTLD_NOLOAD);
+    if (!handle) handle = try_open_egl_in_search_dirs("libEGL.so");
+    if (handle_belongs_to_self(handle)) handle = nullptr;
+
+    if (!handle || handle == __atomic_load_n(&g_current_egl_handle, __ATOMIC_ACQUIRE)) {
+        return;
+    }
+
+    pthread_mutex_lock(&g_proc_mutex);
+    if (handle != g_current_egl_handle) {
         g_current_egl_handle = handle;
-        g_real_glGetError = nullptr;
+        __atomic_store_n(&g_real_glClear, nullptr, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_real_glClearColor, nullptr, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_real_glViewport, nullptr, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_real_glFlush, nullptr, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_real_glGetError, nullptr, __ATOMIC_RELEASE);
         g_real_glGetFloatv = nullptr;
         g_real_glDispatchCompute = nullptr;
         g_real_glMemoryBarrier = nullptr;
@@ -379,6 +434,7 @@ void refresh_egl_handles() {
             g_real_eglSwapInterval = eglsi;
         }
     }
+    pthread_mutex_unlock(&g_proc_mutex);
 }
 
 void init_gl_pointers_internal() {
@@ -1033,18 +1089,26 @@ FnPtr resolve_egl_entry(const char* name, FnPtr self_ptr) {
         return nullptr;
     }
     refresh_egl_handles();
-    if (g_current_egl_handle && !handle_belongs_to_self(g_current_egl_handle)) {
-        auto fn = reinterpret_cast<FnPtr>(dlsym(g_current_egl_handle, name));
+    void* cur = __atomic_load_n(&g_current_egl_handle, __ATOMIC_ACQUIRE);
+    if (cur && !handle_belongs_to_self(cur)) {
+        auto fn = reinterpret_cast<FnPtr>(dlsym(cur, name));
         if (fn && fn != self_ptr) return fn;
     }
     auto next_fn = reinterpret_cast<FnPtr>(dlsym(RTLD_NEXT, name));
-    if (next_fn && next_fn != self_ptr) return next_fn;
+    if (next_fn && next_fn != self_ptr) {
+        Dl_info info{};
+        if (!dladdr(reinterpret_cast<void*>(next_fn), &info) ||
+            !info.dli_fname || strstr(info.dli_fname, "libmojort.so") == nullptr) {
+            return next_fn;
+        }
+    }
 
     void* libegl = dlopen("libEGL.so", RTLD_NOW | RTLD_LOCAL);
     if (libegl && !handle_belongs_to_self(libegl)) {
         auto fn = reinterpret_cast<FnPtr>(dlsym(libegl, name));
         if (fn && fn != self_ptr) return fn;
     }
+    LOGE("Missing EGL symbol via dlsym: %s", name);
     return nullptr;
 }
 
@@ -1081,7 +1145,9 @@ void configure_sodium_gl_backend(int isAdreno, int isMali, int isXclipse) {
         setenv("LIBGL_NOERROR", "1", 0);
     }
     setenv("glsl_zero_init", "false", 0);
-    setenv("mesa_glthread", "false", 0);
+    setenv("mesa_glthread", is_truthy_env(getenv("LIBRE_GLTHREAD")) ? "true" : "false", 0);
+    setenv("MESA_DISK_CACHE_SINGLE_FILE", "1", 0);
+    setenv("MESA_SHADER_CACHE_DISABLE", "false", 0);
     setenv("vblank_mode", "0", 0);
     setenv("LIBRE_UNCAPPED_FPS", "1", 0);
 
@@ -1124,8 +1190,7 @@ void configure_sodium_gl_backend(int isAdreno, int isMali, int isXclipse) {
     }
 
     if (isMali && !use_mobileglues) {
-        setenv("ZINK_DEBUG", "compact", 1);
-        setenv("PAN_MESA_DEBUG", "gl3", 0);
+        setenv("ZINK_DEBUG", "compact", 0);
     } else if (isXclipse && !use_mobileglues) {
         setenv("RADV_DEBUG", "nocompact", 0);
     }
@@ -1330,6 +1395,76 @@ LIBRE_EXPORT void glGetIntegerv(unsigned int pname, int* params) {
     libre_glGetIntegerv(pname, params);
 }
 
+LIBRE_EXPORT void glClear(unsigned int mask) {
+    auto fn = __atomic_load_n(&libre::g_real_glClear, __ATOMIC_ACQUIRE);
+    if (!fn) {
+        libre::init_gl_subsystem_if_needed();
+        auto resolved = reinterpret_cast<libre::PFNGLCLEARPROC>(libre::resolve_real_gl_sym("glClear"));
+        if (resolved && resolved != &glClear) {
+            __atomic_store_n(&libre::g_real_glClear, resolved, __ATOMIC_RELEASE);
+            fn = resolved;
+        }
+    }
+    if (fn) fn(mask);
+}
+
+LIBRE_EXPORT void glClearColor(float r, float g, float b, float a) {
+    auto fn = __atomic_load_n(&libre::g_real_glClearColor, __ATOMIC_ACQUIRE);
+    if (!fn) {
+        libre::init_gl_subsystem_if_needed();
+        auto resolved = reinterpret_cast<libre::PFNGLCLEARCOLORPROC>(libre::resolve_real_gl_sym("glClearColor"));
+        if (resolved && resolved != &glClearColor) {
+            __atomic_store_n(&libre::g_real_glClearColor, resolved, __ATOMIC_RELEASE);
+            fn = resolved;
+        }
+    }
+    if (fn) fn(r, g, b, a);
+}
+
+LIBRE_EXPORT void glViewport(int x, int y, int width, int height) {
+    auto fn = __atomic_load_n(&libre::g_real_glViewport, __ATOMIC_ACQUIRE);
+    if (!fn) {
+        libre::init_gl_subsystem_if_needed();
+        auto resolved = reinterpret_cast<libre::PFNGLVIEWPORTPROC>(libre::resolve_real_gl_sym("glViewport"));
+        if (resolved && resolved != &glViewport) {
+            __atomic_store_n(&libre::g_real_glViewport, resolved, __ATOMIC_RELEASE);
+            fn = resolved;
+        }
+    }
+    if (fn) fn(x, y, width, height);
+}
+
+LIBRE_EXPORT unsigned int glGetError(void) {
+    auto fn = __atomic_load_n(&libre::g_real_glGetError, __ATOMIC_ACQUIRE);
+    if (!fn) {
+        libre::init_gl_subsystem_if_needed();
+        auto resolved = reinterpret_cast<libre::PFNGLGETERRORPROC>(libre::resolve_real_gl_sym("glGetError"));
+        if (resolved && resolved != &glGetError) {
+            __atomic_store_n(&libre::g_real_glGetError, resolved, __ATOMIC_RELEASE);
+            fn = resolved;
+        }
+    }
+    return fn ? fn() : 0u;
+}
+
+LIBRE_EXPORT void glFlush(void) {
+    auto fn = __atomic_load_n(&libre::g_real_glFlush, __ATOMIC_ACQUIRE);
+    if (!fn) {
+        libre::init_gl_subsystem_if_needed();
+        auto resolved = reinterpret_cast<libre::PFNGLFLUSHPROC>(libre::resolve_real_gl_sym("glFlush"));
+        if (resolved && resolved != &glFlush) {
+            __atomic_store_n(&libre::g_real_glFlush, resolved, __ATOMIC_RELEASE);
+            fn = resolved;
+        }
+    }
+    if (fn) fn();
+}
+
+LIBRE_EXPORT void glFinish(void) {
+    libre::init_gl_subsystem_if_needed();
+    libre::guarded_glFinish();
+}
+
 LIBRE_EXPORT void* libre_eglGetProcAddress(const char* procname) {
     if (!procname) return nullptr;
     libre::init_gl_subsystem_if_needed();
@@ -1454,6 +1589,49 @@ LIBRE_EXPORT void* libre_eglGetProcAddress(const char* procname) {
     if (strcmp(procname, "eglGetProcAddress") == 0) {
         return reinterpret_cast<void*>(&libre_eglGetProcAddress);
     }
+    if (strncmp(procname, "egl", 3) == 0) {
+        if (strcmp(procname, "eglGetDisplay") == 0) return reinterpret_cast<void*>(&eglGetDisplay);
+        if (strcmp(procname, "eglGetPlatformDisplay") == 0) return reinterpret_cast<void*>(&eglGetPlatformDisplay);
+        if (strcmp(procname, "eglInitialize") == 0) return reinterpret_cast<void*>(&eglInitialize);
+        if (strcmp(procname, "eglTerminate") == 0) return reinterpret_cast<void*>(&eglTerminate);
+        if (strcmp(procname, "eglQueryString") == 0) return reinterpret_cast<void*>(&eglQueryString);
+        if (strcmp(procname, "eglGetConfigs") == 0) return reinterpret_cast<void*>(&eglGetConfigs);
+        if (strcmp(procname, "eglChooseConfig") == 0) return reinterpret_cast<void*>(&eglChooseConfig);
+        if (strcmp(procname, "eglGetConfigAttrib") == 0) return reinterpret_cast<void*>(&eglGetConfigAttrib);
+        if (strcmp(procname, "eglCreateWindowSurface") == 0) return reinterpret_cast<void*>(&eglCreateWindowSurface);
+        if (strcmp(procname, "eglCreatePlatformWindowSurface") == 0) return reinterpret_cast<void*>(&eglCreatePlatformWindowSurface);
+        if (strcmp(procname, "eglCreatePbufferSurface") == 0) return reinterpret_cast<void*>(&eglCreatePbufferSurface);
+        if (strcmp(procname, "eglCreatePixmapSurface") == 0) return reinterpret_cast<void*>(&eglCreatePixmapSurface);
+        if (strcmp(procname, "eglCreatePbufferFromClientBuffer") == 0) return reinterpret_cast<void*>(&eglCreatePbufferFromClientBuffer);
+        if (strcmp(procname, "eglCreatePlatformPixmapSurface") == 0) return reinterpret_cast<void*>(&eglCreatePlatformPixmapSurface);
+        if (strcmp(procname, "eglDestroySurface") == 0) return reinterpret_cast<void*>(&eglDestroySurface);
+        if (strcmp(procname, "eglQuerySurface") == 0) return reinterpret_cast<void*>(&eglQuerySurface);
+        if (strcmp(procname, "eglSurfaceAttrib") == 0) return reinterpret_cast<void*>(&eglSurfaceAttrib);
+        if (strcmp(procname, "eglBindTexImage") == 0) return reinterpret_cast<void*>(&eglBindTexImage);
+        if (strcmp(procname, "eglReleaseTexImage") == 0) return reinterpret_cast<void*>(&eglReleaseTexImage);
+        if (strcmp(procname, "eglCopyBuffers") == 0) return reinterpret_cast<void*>(&eglCopyBuffers);
+        if (strcmp(procname, "eglBindAPI") == 0) return reinterpret_cast<void*>(&eglBindAPI);
+        if (strcmp(procname, "eglQueryAPI") == 0) return reinterpret_cast<void*>(&eglQueryAPI);
+        if (strcmp(procname, "eglWaitClient") == 0) return reinterpret_cast<void*>(&eglWaitClient);
+        if (strcmp(procname, "eglWaitGL") == 0) return reinterpret_cast<void*>(&eglWaitGL);
+        if (strcmp(procname, "eglWaitNative") == 0) return reinterpret_cast<void*>(&eglWaitNative);
+        if (strcmp(procname, "eglCreateContext") == 0) return reinterpret_cast<void*>(&eglCreateContext);
+        if (strcmp(procname, "eglDestroyContext") == 0) return reinterpret_cast<void*>(&eglDestroyContext);
+        if (strcmp(procname, "eglMakeCurrent") == 0) return reinterpret_cast<void*>(&eglMakeCurrent);
+        if (strcmp(procname, "eglGetCurrentContext") == 0) return reinterpret_cast<void*>(&eglGetCurrentContext);
+        if (strcmp(procname, "eglGetCurrentDisplay") == 0) return reinterpret_cast<void*>(&eglGetCurrentDisplay);
+        if (strcmp(procname, "eglGetCurrentSurface") == 0) return reinterpret_cast<void*>(&eglGetCurrentSurface);
+        if (strcmp(procname, "eglQueryContext") == 0) return reinterpret_cast<void*>(&eglQueryContext);
+        if (strcmp(procname, "eglGetError") == 0) return reinterpret_cast<void*>(&eglGetError);
+        if (strcmp(procname, "eglReleaseThread") == 0) return reinterpret_cast<void*>(&eglReleaseThread);
+        if (strcmp(procname, "eglCreateSync") == 0) return reinterpret_cast<void*>(&eglCreateSync);
+        if (strcmp(procname, "eglDestroySync") == 0) return reinterpret_cast<void*>(&eglDestroySync);
+        if (strcmp(procname, "eglClientWaitSync") == 0) return reinterpret_cast<void*>(&eglClientWaitSync);
+        if (strcmp(procname, "eglGetSyncAttrib") == 0) return reinterpret_cast<void*>(&eglGetSyncAttrib);
+        if (strcmp(procname, "eglWaitSync") == 0) return reinterpret_cast<void*>(&eglWaitSync);
+        if (strcmp(procname, "eglCreateImage") == 0) return reinterpret_cast<void*>(&eglCreateImage);
+        if (strcmp(procname, "eglDestroyImage") == 0) return reinterpret_cast<void*>(&eglDestroyImage);
+    }
     if (libre::g_real_eglGetProcAddress &&
         libre::g_real_eglGetProcAddress != reinterpret_cast<PFNEGLGETPROCADDRESSPROC>(&libre_eglGetProcAddress) &&
         libre::g_real_eglGetProcAddress != reinterpret_cast<PFNEGLGETPROCADDRESSPROC>(&eglGetProcAddress)) {
@@ -1463,6 +1641,18 @@ LIBRE_EXPORT void* libre_eglGetProcAddress(const char* procname) {
     if (libre::g_current_egl_handle && !libre::handle_belongs_to_self(libre::g_current_egl_handle)) {
         void* ptr = dlsym(libre::g_current_egl_handle, procname);
         if (ptr) return ptr;
+    }
+    if (void* gles = libre::acquire_system_gles_handle()) {
+        if (!libre::handle_belongs_to_self(gles)) {
+            void* ptr = dlsym(gles, procname);
+            if (ptr) return ptr;
+        }
+    }
+    if (void* next = dlsym(RTLD_NEXT, procname)) {
+        if (next != reinterpret_cast<void*>(&libre_eglGetProcAddress) &&
+            next != reinterpret_cast<void*>(&eglGetProcAddress)) {
+            return next;
+        }
     }
     return nullptr;
 }
@@ -1623,4 +1813,74 @@ LIBRE_EXPORT EGLint eglGetError(void) {
 LIBRE_EXPORT EGLBoolean eglReleaseThread(void) {
     auto fn = libre::resolve_egl_entry("eglReleaseThread", reinterpret_cast<libre::PFNEGLRELEASETHREADPROC>(&eglReleaseThread));
     return fn ? fn() : EGL_TRUE;
+}
+
+LIBRE_EXPORT EGLSurface eglCreatePixmapSurface(EGLDisplay dpy, EGLConfig config, EGLNativePixmapType pixmap, const EGLint* attrib_list) {
+    auto fn = libre::resolve_egl_entry("eglCreatePixmapSurface", reinterpret_cast<libre::PFNEGLCREATEPIXMAPSURFACEPROC>(&eglCreatePixmapSurface));
+    return fn ? fn(dpy, config, pixmap, attrib_list) : EGL_NO_SURFACE;
+}
+
+LIBRE_EXPORT EGLSurface eglCreatePbufferFromClientBuffer(EGLDisplay dpy, EGLenum buftype, EGLClientBuffer buffer, EGLConfig config, const EGLint* attrib_list) {
+    auto fn = libre::resolve_egl_entry("eglCreatePbufferFromClientBuffer", reinterpret_cast<libre::PFNEGLCREATEPBUFFERFROMCLIENTBUFFERPROC>(&eglCreatePbufferFromClientBuffer));
+    return fn ? fn(dpy, buftype, buffer, config, attrib_list) : EGL_NO_SURFACE;
+}
+
+LIBRE_EXPORT EGLSurface eglCreatePlatformPixmapSurface(EGLDisplay dpy, EGLConfig config, void* native_pixmap, const EGLAttrib* attrib_list) {
+    auto fn = libre::resolve_egl_entry("eglCreatePlatformPixmapSurface", reinterpret_cast<libre::PFNEGLCREATEPLATFORMPIXMAPSURFACEPROC>(&eglCreatePlatformPixmapSurface));
+    return fn ? fn(dpy, config, native_pixmap, attrib_list) : EGL_NO_SURFACE;
+}
+
+LIBRE_EXPORT EGLBoolean eglSurfaceAttrib(EGLDisplay dpy, EGLSurface surface, EGLint attribute, EGLint value) {
+    auto fn = libre::resolve_egl_entry("eglSurfaceAttrib", reinterpret_cast<libre::PFNEGLSURFACEATTRIBPROC>(&eglSurfaceAttrib));
+    return fn ? fn(dpy, surface, attribute, value) : EGL_FALSE;
+}
+
+LIBRE_EXPORT EGLBoolean eglBindTexImage(EGLDisplay dpy, EGLSurface surface, EGLint buffer) {
+    auto fn = libre::resolve_egl_entry("eglBindTexImage", reinterpret_cast<libre::PFNEGLBINDTEXIMAGEPROC>(&eglBindTexImage));
+    return fn ? fn(dpy, surface, buffer) : EGL_FALSE;
+}
+
+LIBRE_EXPORT EGLBoolean eglReleaseTexImage(EGLDisplay dpy, EGLSurface surface, EGLint buffer) {
+    auto fn = libre::resolve_egl_entry("eglReleaseTexImage", reinterpret_cast<libre::PFNEGLRELEASETEXIMAGEPROC>(&eglReleaseTexImage));
+    return fn ? fn(dpy, surface, buffer) : EGL_FALSE;
+}
+
+LIBRE_EXPORT EGLBoolean eglCopyBuffers(EGLDisplay dpy, EGLSurface surface, EGLNativePixmapType target) {
+    auto fn = libre::resolve_egl_entry("eglCopyBuffers", reinterpret_cast<libre::PFNEGLCOPYBUFFERSPROC>(&eglCopyBuffers));
+    return fn ? fn(dpy, surface, target) : EGL_FALSE;
+}
+
+LIBRE_EXPORT void* eglCreateSync(EGLDisplay dpy, EGLenum type, const EGLAttrib* attrib_list) {
+    auto fn = libre::resolve_egl_entry("eglCreateSync", reinterpret_cast<libre::PFNEGLCREATESYNCPROC>(&eglCreateSync));
+    return fn ? fn(dpy, type, attrib_list) : nullptr;
+}
+
+LIBRE_EXPORT EGLBoolean eglDestroySync(EGLDisplay dpy, void* sync) {
+    auto fn = libre::resolve_egl_entry("eglDestroySync", reinterpret_cast<libre::PFNEGLDESTROYSYNCPROC>(&eglDestroySync));
+    return fn ? fn(dpy, sync) : EGL_FALSE;
+}
+
+LIBRE_EXPORT EGLint eglClientWaitSync(EGLDisplay dpy, void* sync, EGLint flags, uint64_t timeout) {
+    auto fn = libre::resolve_egl_entry("eglClientWaitSync", reinterpret_cast<libre::PFNEGLCLIENTWAITSYNCPROC>(&eglClientWaitSync));
+    return fn ? fn(dpy, sync, flags, timeout) : 0;
+}
+
+LIBRE_EXPORT EGLBoolean eglGetSyncAttrib(EGLDisplay dpy, void* sync, EGLint attribute, EGLAttrib* value) {
+    auto fn = libre::resolve_egl_entry("eglGetSyncAttrib", reinterpret_cast<libre::PFNEGLGETSYNCATTRIBPROC>(&eglGetSyncAttrib));
+    return fn ? fn(dpy, sync, attribute, value) : EGL_FALSE;
+}
+
+LIBRE_EXPORT EGLBoolean eglWaitSync(EGLDisplay dpy, void* sync, EGLint flags) {
+    auto fn = libre::resolve_egl_entry("eglWaitSync", reinterpret_cast<libre::PFNEGLWAITSYNCPROC>(&eglWaitSync));
+    return fn ? fn(dpy, sync, flags) : EGL_FALSE;
+}
+
+LIBRE_EXPORT void* eglCreateImage(EGLDisplay dpy, EGLContext ctx, EGLenum target, EGLClientBuffer buffer, const EGLAttrib* attrib_list) {
+    auto fn = libre::resolve_egl_entry("eglCreateImage", reinterpret_cast<libre::PFNEGLCREATEIMAGEPROC>(&eglCreateImage));
+    return fn ? fn(dpy, ctx, target, buffer, attrib_list) : nullptr;
+}
+
+LIBRE_EXPORT EGLBoolean eglDestroyImage(EGLDisplay dpy, void* image) {
+    auto fn = libre::resolve_egl_entry("eglDestroyImage", reinterpret_cast<libre::PFNEGLDESTROYIMAGEPROC>(&eglDestroyImage));
+    return fn ? fn(dpy, image) : EGL_FALSE;
 }

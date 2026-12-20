@@ -12,7 +12,7 @@ on:
         type: boolean
         default: false
       release_tag:
-        description: 'Tag name if manually creating a release (e.g. v3.80)'
+        description: 'Tag name if manually creating a release (e.g. v4.00)'
         type: string
         default: ''
 
@@ -35,7 +35,7 @@ jobs:
           elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             TAG="${GITHUB_REF_NAME}"
           else
-            TAG="v3.80"
+            TAG="v4.00"
           fi
           VERSION="${TAG#v}"
           echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
@@ -142,10 +142,11 @@ jobs:
             - **Standalone Binary & Checksums:** `libremobile-v${{ env.VERSION }}-arm64-v8a.so` and `SHA256SUMS.txt`.
 
             ### Highlights
-            - **LibreMobile Layers of Compatibility (Layer 1 + Layer 2):** Decoupled atomic `uint64_t` capability bitmask (`CAP_EXT_COMPUTE_EMULATION`, `CAP_FBO_BLIT_MULTISAMPLE_FALLBACK`, `CAP_IMMEDIATE_MODE_LINE_SMOOTH`, `CAP_POLYGON_OFFSET_FIX`, `CAP_FORCE_CORE_PROFILE_330`, `CAP_IGNORE_UNSUPPORTED_DSA`) paired with `compat/list.txt` (`RULE_V1`) rules for Sodium 0.6.x–0.9.x Beta, Iris, Flashback, ReplayMod, Axiom, WorldEdit, and Distant Horizons.
-            - **Dual OpenGL & Vulkan F3 Telemetry:** Thread-safe `LibreMobile-${{ env.VERSION }} (<backend>)` OpenGL branding and idempotent `LibreMobile-${{ env.VERSION }} | <GPU>` Vulkan branding.
-            - **Android 15/16 Ready:** Compiled with `-Wl,-z,max-page-size=16384` 16 KB ELF page alignment, `-Oz` + LTO, and stripped symbols.
-            - **Vulkan 1.4 Fast-Path & GL 4.6 Bridge:** Direct VulkanMod ICD bypass, MobileGlues / Zink GL 4.6 bridge, big.LITTLE core affinity, ADPF frame reporting, and off-heap memory trimming.
+            - **Full EGL 1.5 & GL Entrypoint Forwarding**: Added `eglCreatePixmapSurface`, `eglCreatePbufferFromClientBuffer`, `eglCreatePlatformPixmapSurface`, `eglSurfaceAttrib`, `eglBindTexImage`/`eglReleaseTexImage`, `eglCopyBuffers`, `eglCreateSync`/`eglDestroySync`/`eglClientWaitSync`/`eglGetSyncAttrib`/`eglWaitSync`, `eglCreateImage`/`eglDestroyImage`, and `glClear`/`glClearColor`/`glViewport` export guards with safe `libmojort.so` self-interposition protection and prioritized Mesa/MobileGlues EGL handle resolution.
+            - **MediaTek (Mali/Immortalis) & Snapdragon (Adreno) Tuning**: Updated heterogeneous CPU topology affinity to utilize all non-efficiency big+prime cores across `1+3+4`, `2+6`, and `4+4` SoCs, added 10-swap debounced ADPF render-thread handoff tracking, enabled `MESA_DISK_CACHE_SINGLE_FILE=1` single-file shader caching, and added `POJAV_RENDERER=opengles3_libre_mobile` + `LIBGL_ES=3` plugin metadata.
+            - **LibreMobile Layers of Compatibility (Layer 1 + Layer 2)**: Decoupled atomic `uint64_t` capability bitmask (`CAP_EXT_COMPUTE_EMULATION`, `CAP_FBO_BLIT_MULTISAMPLE_FALLBACK`, `CAP_IMMEDIATE_MODE_LINE_SMOOTH`, `CAP_POLYGON_OFFSET_FIX`, `CAP_FORCE_CORE_PROFILE_330`, `CAP_IGNORE_UNSUPPORTED_DSA`) paired with `compat/list.txt` (`RULE_V1`) rules for Sodium 0.6.x–0.9.x Beta, Iris, Flashback, ReplayMod, Axiom, WorldEdit, and Distant Horizons.
+            - **Dual OpenGL & Vulkan F3 Telemetry**: Thread-safe `LibreMobile-${{ env.VERSION }} (<backend>)` OpenGL branding and idempotent `LibreMobile-${{ env.VERSION }} | <GPU>` Vulkan branding.
+            - **Android 15/16 Ready**: Compiled with `-Wl,-z,max-page-size=16384` 16 KB ELF page alignment, `-Oz` + LTO, and stripped symbols.
           files: |
             out/LibreMobile-v${{ env.VERSION }}-Plugin-arm64-v8a.apk
             out/libremobile-v${{ env.VERSION }}-android.aar

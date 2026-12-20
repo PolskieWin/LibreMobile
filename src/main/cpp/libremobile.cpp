@@ -223,12 +223,11 @@ void apply_gpu_profile(int isAdreno, int isMali, int isXclipse) {
             unsetenv("TU_DEBUG");
         }
     } else if (isMali) {
-        LOGI("Configuring ARM Mali / Immortalis profile");
+        LOGI("Configuring MediaTek / ARM Mali-Immortalis profile");
         unsetenv("FD_DEV_FEATURES");
         unsetenv("TU_DEBUG");
-        setenv("MESA_VK_WSI_PRESENT_MODE", "mailbox", 1);
-        setenv("ZINK_DEBUG", "compact", 1);
-        setenv("PAN_MESA_DEBUG", "gl3", 0);
+        setenv("MESA_VK_WSI_PRESENT_MODE", "mailbox", 0);
+        setenv("ZINK_DEBUG", "compact", 0);
     } else if (isXclipse) {
         LOGI("Configuring Samsung Xclipse profile");
         unsetenv("FD_DEV_FEATURES");

@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT_DIR="${OUT_DIR:-$ROOT_DIR/out}"
 WORK_DIR="${WORK_DIR:-$ROOT_DIR/build-sdk}"
-VERSION="${VERSION:-3.80}"
+VERSION="${VERSION:-4.00}"
 SO_PATH="${1:-$ROOT_DIR/out/arm64-v8a/libremobile.so}"
 
 if [ ! -f "$SO_PATH" ]; then
@@ -28,17 +28,17 @@ cp "$ROOT_DIR/sdk/src/main/java/org/libre/mobile/sdk/LibreMobileSdk.java" \
    "$WORK_DIR/sdk/java/org/libre/mobile/sdk/LibreMobileSdk.java"
 cp "$ROOT_DIR/LICENSE" "$WORK_DIR/sdk/LICENSE"
 
-cat > "$WORK_DIR/sdk/manifest/plugin_metadata.xml" <<'EOF'
+sed "s/__VERSION__/${VERSION}/g" > "$WORK_DIR/sdk/manifest/plugin_metadata.xml" <<'EOF'
 <!-- Drop inside <application> for ZalithLauncher / FCL / MojoLauncher / LibreLauncher plugin discovery -->
 <meta-data android:name="fclPlugin" android:value="true" />
 <meta-data android:name="zalithRendererPlugin" android:value="true" />
 <meta-data android:name="renderer" android:value="libre_mobile:libremobile.so:libremobile.so" />
-<meta-data android:name="des" android:value="LibreMobile Engine v3.80 (GL 4.6 / Vulkan 1.4)" />
-<meta-data android:name="pojavEnv" android:value="LIBRE_MOBILE_ACTIVE=1:MESA_LOADER_DRIVER_OVERRIDE=zink:MESA_GLSL_VERSION_OVERRIDE=460:MESA_GL_VERSION_OVERRIDE=4.6:allow_higher_compat_version=true:allow_glsl_extension_directive_midshader=true:glsl_zero_init=false:mesa_glthread=false:vblank_mode=0:LIBRE_UNCAPPED_FPS=1:MESA_VK_WSI_PRESENT_MODE=mailbox:ZINK_DESCRIPTORS=auto" />
+<meta-data android:name="des" android:value="LibreMobile Engine v__VERSION__ (GL 4.6 / Vulkan 1.4)" />
+<meta-data android:name="pojavEnv" android:value="POJAV_RENDERER=opengles3_libre_mobile:LIBGL_ES=3:LIBRE_MOBILE_ACTIVE=1:MESA_LOADER_DRIVER_OVERRIDE=zink:MESA_GLSL_VERSION_OVERRIDE=460:MESA_GL_VERSION_OVERRIDE=4.6:allow_higher_compat_version=true:allow_glsl_extension_directive_midshader=true:glsl_zero_init=false:mesa_glthread=false:MESA_DISK_CACHE_SINGLE_FILE=1:vblank_mode=0:LIBRE_UNCAPPED_FPS=1:MESA_VK_WSI_PRESENT_MODE=mailbox:ZINK_DESCRIPTORS=auto" />
 EOF
 
-cat > "$WORK_DIR/sdk/SDK_INTEGRATION.md" <<'EOF'
-# LibreMobile Developer SDK (v3.80)
+sed "s/__VERSION__/${VERSION}/g" > "$WORK_DIR/sdk/SDK_INTEGRATION.md" <<'EOF'
+# LibreMobile Developer SDK (v__VERSION__)
 
 ## Contents
 - `jniLibs/arm64-v8a/libremobile.so` — Stripped LTO Android `arm64-v8a` shared library (16 KB ELF page-aligned)
@@ -49,10 +49,10 @@ cat > "$WORK_DIR/sdk/SDK_INTEGRATION.md" <<'EOF'
 - `manifest/plugin_metadata.xml` — Metadata snippet for Zalith / FCL / Mojo / Libre plugin discovery
 
 ## Option 1: Android Library AAR (Recommended for Gradle Launchers)
-Download `libremobile-v3.80-android.aar` from GitHub Releases and add it to `app/libs/`:
+Download `libremobile-v__VERSION__-android.aar` from GitHub Releases and add it to `app/libs/`:
 ```gradle
 dependencies {
-    implementation files("libs/libremobile-v3.80-android.aar")
+    implementation files("libs/libremobile-v__VERSION__-android.aar")
 }
 ```
 Then wire environment variables before launching the JVM:
