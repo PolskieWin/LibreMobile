@@ -18,6 +18,7 @@ namespace libre {
 
 bool detect_is_flagship_adreno();
 bool detect_is_adreno_7xx_8xx();
+bool is_native_vulkan_api_env();
 
 bool ensure_perf_mods_scanned_before_init();
 bool check_and_log_mod_conflict();

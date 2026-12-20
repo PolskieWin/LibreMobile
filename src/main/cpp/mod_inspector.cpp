@@ -710,6 +710,11 @@ bool ensure_perf_mods_scanned_before_init() {
     return true;
 }
 
+bool is_native_vulkan_api_env() {
+    const char* gfx_api = getenv("LIBRE_GRAPHICS_API");
+    return gfx_api && strcasecmp(gfx_api, "vulkan") == 0;
+}
+
 bool check_and_log_mod_conflict() {
     uint32_t mask = __atomic_load_n(&active_perf_mods, __ATOMIC_ACQUIRE);
     if ((mask & (MOD_VULKANMOD | MOD_SODIUM)) == (MOD_VULKANMOD | MOD_SODIUM)) {
@@ -724,8 +729,7 @@ bool check_and_log_mod_conflict() {
         setenv("LIBRE_MOD_CONFLICT", "vulkanmod+iris", 1);
         return true;
     }
-    const char* gfx_api = getenv("LIBRE_GRAPHICS_API");
-    if ((mask & MOD_IRIS) && gfx_api && strcasecmp(gfx_api, "vulkan") == 0) {
+    if ((mask & MOD_IRIS) && is_native_vulkan_api_env()) {
         LOGE("Iris requires OpenGL and cannot run in native Vulkan mode (Graphics API = Vulkan, active_perf_mods=0x%x). Aborting graphics init.", mask);
         fprintf(stderr, "[LibreMobile] ERROR: Iris incompatible with native Vulkan mode (active_perf_mods=0x%x).\n", mask);
         setenv("LIBRE_MOD_CONFLICT", "iris+vulkan", 1);

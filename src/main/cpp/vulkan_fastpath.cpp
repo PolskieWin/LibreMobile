@@ -778,7 +778,8 @@ VkResult VKAPI_CALL hook_vkCreateSwapchainKHR(VkDevice device,
         }
     }
 
-    if ((mods & MOD_VULKANMOD) && !is_truthy_env(getenv("LIBRE_VULKANMOD_SAFE_WSI")) &&
+    bool force_fifo = is_truthy_env(getenv("LIBRE_VULKANMOD_SAFE_WSI")) || is_truthy_env(getenv("FORCE_VSYNC"));
+    if (((mods & MOD_VULKANMOD) || is_native_vulkan_api_env()) && !force_fifo &&
         sc_copy.presentMode == VK_PRESENT_MODE_FIFO_KHR &&
         fn_modes && phys != VK_NULL_HANDLE && sc_copy.surface != VK_NULL_HANDLE) {
         VkPresentModeKHR preferred = select_low_latency_present_mode(fn_modes, phys, sc_copy.surface, false);
@@ -788,7 +789,7 @@ VkResult VKAPI_CALL hook_vkCreateSwapchainKHR(VkDevice device,
             pthread_mutex_lock(&g_vk_mutex);
             g_preferred_present_mode = preferred;
             pthread_mutex_unlock(&g_vk_mutex);
-            LOGI("VulkanMod swapchain presentMode tuned to %s", present_mode_name(preferred));
+            LOGI("Native Vulkan swapchain presentMode tuned to %s", present_mode_name(preferred));
         }
     }
 
@@ -971,11 +972,15 @@ int prepare_vulkanmod_fastpath(int isAdreno, int isMali, int isXclipse, bool exp
     }
 
     uint32_t mods = __atomic_load_n(&active_perf_mods, __ATOMIC_ACQUIRE);
+    bool has_vulkanmod = (mods & MOD_VULKANMOD) != 0;
+    bool force_fifo = is_truthy_env(getenv("LIBRE_VULKANMOD_SAFE_WSI")) || is_truthy_env(getenv("FORCE_VSYNC"));
     if (explicit_vulkanmod) {
         unset_gl_translation_env_for_vulkanmod();
-        setenv("LIBRE_VULKANMOD_ACTIVE", "1", 1);
+        if (has_vulkanmod) {
+            setenv("LIBRE_VULKANMOD_ACTIVE", "1", 1);
+        }
         setenv("LIBRE_VULKANMOD_ICD_BYPASS", "1", 1);
-        setenv("LIBRE_UNCAPPED_FPS", "1", 1);
+        setenv("LIBRE_UNCAPPED_FPS", force_fifo ? "0" : "1", 1);
         if ((mods & MOD_FLASHBACK) && !is_truthy_env(getenv("LIBRE_FLASHBACK_VULKAN_BRIDGE"))) {
             LOGW("Flashback detected alongside VulkanMod without a Flashback-Vulkan compatibility bridge; enabling VK_IMAGE_USAGE_TRANSFER_SRC_BIT on swapchain/images");
         }
@@ -992,8 +997,8 @@ int prepare_vulkanmod_fastpath(int isAdreno, int isMali, int isXclipse, bool exp
         snprintf(ver_buf, sizeof(ver_buf), "%u.%u.%u",
                  VK_VERSION_MAJOR(vk_ver), VK_VERSION_MINOR(vk_ver), VK_VERSION_PATCH(vk_ver));
         setenv("LIBRE_VULKANMOD_API_VERSION", ver_buf, 1);
-        LOGI("VulkanMod fast-path ready (Vulkan %s, Adreno=%d, Mali=%d, Xclipse=%d, bypass=%d)",
-             ver_buf, isAdreno, isMali, isXclipse, explicit_vulkanmod ? 1 : 0);
+        LOGI("Native Vulkan fast-path ready (Vulkan %s, Adreno=%d, Mali=%d, Xclipse=%d, bypass=%d, vulkanmod=%d)",
+             ver_buf, isAdreno, isMali, isXclipse, explicit_vulkanmod ? 1 : 0, has_vulkanmod ? 1 : 0);
     }
 
     setenv("VK_LOADER_DEBUG", "error", 0);
@@ -1009,21 +1014,22 @@ int prepare_vulkanmod_fastpath(int isAdreno, int isMali, int isXclipse, bool exp
         if (!existing_tu || existing_tu[0] == '\0') {
             unsetenv("TU_DEBUG");
         }
-        if (is_truthy_env(getenv("LIBRE_VULKANMOD_SAFE_WSI"))) {
+        if (force_fifo) {
             setenv("MESA_VK_WSI_PRESENT_MODE", "fifo", 1);
         } else {
             setenv("MESA_VK_WSI_PRESENT_MODE", "mailbox", 0);
         }
         if (explicit_vulkanmod) {
-            LOGI("VulkanMod Turnip/Adreno profile ready (flagship=%d, 7xx/8xx=%d)", isFlagship, is7xx8xx);
+            LOGI("Native Vulkan Turnip/Adreno profile ready (flagship=%d, 7xx/8xx=%d, present=%s)",
+                 isFlagship, is7xx8xx, force_fifo ? "fifo" : "mailbox");
         }
     } else if (isMali) {
         unsetenv("FD_DEV_FEATURES");
         unsetenv("TU_DEBUG");
         if (explicit_vulkanmod) {
-            if (is_truthy_env(getenv("LIBRE_VULKANMOD_SAFE_WSI"))) {
+            if (force_fifo) {
                 setenv("LIBRE_VULKANMOD_PREFER_FIFO", "1", 1);
-                setenv("MESA_VK_WSI_PRESENT_MODE", "fifo", 0);
+                setenv("MESA_VK_WSI_PRESENT_MODE", "fifo", 1);
             } else {
                 setenv("MESA_VK_WSI_PRESENT_MODE", "mailbox", 0);
             }
@@ -1032,7 +1038,7 @@ int prepare_vulkanmod_fastpath(int isAdreno, int isMali, int isXclipse, bool exp
         unsetenv("FD_DEV_FEATURES");
         unsetenv("TU_DEBUG");
         setenv("RADV_DEBUG", "nocompact", 0);
-        setenv("MESA_VK_WSI_PRESENT_MODE", "mailbox", 0);
+        setenv("MESA_VK_WSI_PRESENT_MODE", force_fifo ? "fifo" : "mailbox", force_fifo ? 1 : 0);
     } else {
         unsetenv("FD_DEV_FEATURES");
         unsetenv("TU_DEBUG");
@@ -1150,7 +1156,8 @@ LIBRE_EXPORT int libre_vulkan_init_and_attach_window(void* native_window,
         if (fn_enum_ext(nullptr, &ext_count, nullptr) == VK_SUCCESS && ext_count > 0) {
             if (ext_count > 256) ext_count = 256;
             VkExtensionProperties exts[256];
-            if (fn_enum_ext(nullptr, &ext_count, exts) == VK_SUCCESS) {
+            VkResult ext_res = fn_enum_ext(nullptr, &ext_count, exts);
+            if (ext_res == VK_SUCCESS || ext_res == VK_INCOMPLETE) {
                 for (uint32_t i = 0; i < ext_count; ++i) {
                     if (strcmp(exts[i].extensionName, VK_KHR_SURFACE_EXTENSION_NAME) == 0) {
                         has_surface_ext = true;
@@ -1243,7 +1250,8 @@ LIBRE_EXPORT int libre_vulkan_init_and_attach_window(void* native_window,
         VkSurfaceKHR surface = VK_NULL_HANDLE;
         VkResult sres = fn_create_android_surface(instance, &surf_ci, nullptr, &surface);
         if (sres == VK_SUCCESS && surface != VK_NULL_HANDLE) {
-            bool safe_wsi = libre::is_truthy_env(getenv("LIBRE_VULKANMOD_SAFE_WSI"));
+            bool safe_wsi = libre::is_truthy_env(getenv("LIBRE_VULKANMOD_SAFE_WSI")) ||
+                            libre::is_truthy_env(getenv("FORCE_VSYNC"));
             VkPresentModeKHR chosen = libre::select_low_latency_present_mode(
                 inst_snapshot.get_present_modes, best_phys, surface, safe_wsi);
 

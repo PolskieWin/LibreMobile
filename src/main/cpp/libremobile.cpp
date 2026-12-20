@@ -187,11 +187,13 @@ void set_gl_compat_env_flags() {
 }
 
 void set_mod_compat_hints(uint32_t mods) {
+    bool native_vk = is_native_vulkan_api_env();
+    bool has_vm = (mods & MOD_VULKANMOD) != 0;
     setenv("LIBRE_MOD_COMPAT_SOAK_DRAIN", "1", 1);
-    setenv("LIBRE_MOD_COMPAT_SODIUM", (mods & MOD_VULKANMOD) ? "0" : "1", 1);
-    setenv("LIBRE_MOD_COMPAT_IRIS", (mods & MOD_VULKANMOD) ? "0" : "1", 1);
+    setenv("LIBRE_MOD_COMPAT_SODIUM", (has_vm || native_vk) ? "0" : "1", 1);
+    setenv("LIBRE_MOD_COMPAT_IRIS", (has_vm || native_vk) ? "0" : "1", 1);
     setenv("LIBRE_MOD_COMPAT_IMMEDIATELYFAST", "1", 1);
-    setenv("LIBRE_MOD_COMPAT_VULKANMOD", (mods & (MOD_SODIUM | MOD_IRIS)) ? "0" : "1", 1);
+    setenv("LIBRE_MOD_COMPAT_VULKANMOD", (has_vm && !(mods & (MOD_SODIUM | MOD_IRIS))) ? "1" : "0", 1);
     setenv("LIBRE_MOD_COMPAT_VOXY_LOD", "1", 1);
     setenv("LIBRE_MOD_COMPAT_DH_LOD", "1", 1);
     setenv("LIBRE_MOD_COMPAT_BOBBY_LOD", "1", 1);
@@ -286,13 +288,19 @@ void libre_on_library_load() {
     start_shader_cache_prewarm();
     ensure_perf_mods_scanned_before_init();
     uint32_t mods = __atomic_load_n(&active_perf_mods, __ATOMIC_ACQUIRE);
-    if (mods == LIBRE_MOD_NONE) return;
+    bool native_vk = is_native_vulkan_api_env();
+    if (mods == LIBRE_MOD_NONE && !native_vk) return;
 
     if (check_and_log_mod_conflict()) return;
-    set_mod_compat_hints(mods);
+    if (mods != LIBRE_MOD_NONE) {
+        set_mod_compat_hints(mods);
+    }
     if (mods & MOD_VULKANMOD) {
         unset_gl_translation_env_for_vulkanmod();
         setenv("LIBRE_VULKANMOD_ACTIVE", "1", 1);
+        setenv("LIBRE_VULKANMOD_ICD_BYPASS", "1", 1);
+    } else if (native_vk) {
+        unset_gl_translation_env_for_vulkanmod();
         setenv("LIBRE_VULKANMOD_ICD_BYPASS", "1", 1);
     }
     if (mods & (MOD_LITHIUM | MOD_C2ME | MOD_ENTITYCULLING | MOD_E4MC)) {
@@ -367,8 +375,9 @@ LIBRE_EXPORT void libre_setup_mod_compat(void) {
 
     libre::set_mod_compat_hints(mods);
 
-    if (mods & MOD_VULKANMOD) {
+    if ((mods & MOD_VULKANMOD) || libre::is_native_vulkan_api_env()) {
         libre::unset_gl_translation_env_for_vulkanmod();
+        setenv("LIBRE_VULKANMOD_ICD_BYPASS", "1", 1);
         setenv("MESA_DISK_CACHE_SINGLE_FILE", "1", 0);
         setenv("MESA_SHADER_CACHE_MAX_SIZE", "512M", 0);
         setenv("MESA_GLSL_CACHE_MAX_SIZE", "512M", 0);
@@ -458,8 +467,9 @@ Java_git_artdeell_mojo_game_renderer_impl_LibreMobileRenderSpec_nativeSetupMobil
         libre::apply_e4mc_tuning();
     }
 
-    if (mods & MOD_VULKANMOD) {
-        LOGI("Routing directly to VulkanMod Vulkan 1.4 fast-path (skipping GL/EGL/ANGLE/MobileGlues/Zink)");
+    if ((mods & MOD_VULKANMOD) || libre::is_native_vulkan_api_env()) {
+        LOGI("Routing directly to native Vulkan fast-path (VulkanMod=%d, skipping GL/EGL/ANGLE/MobileGlues/Zink)",
+             (mods & MOD_VULKANMOD) ? 1 : 0);
         libre::set_mod_compat_hints(mods);
         int ok = libre::prepare_vulkanmod_fastpath(isAdreno ? 1 : 0, isMali ? 1 : 0, isXclipse ? 1 : 0, true);
         return ok ? JNI_TRUE : JNI_FALSE;

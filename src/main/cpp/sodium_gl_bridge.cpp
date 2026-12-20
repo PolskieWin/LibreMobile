@@ -297,6 +297,9 @@ bool is_vulkanmod_bypass_active() {
     if ((mods & MOD_VULKANMOD) && !(mods & (MOD_SODIUM | MOD_IRIS))) {
         return true;
     }
+    if (is_native_vulkan_api_env() && !(mods & MOD_IRIS)) {
+        return true;
+    }
     const char* active_vm = getenv("LIBRE_VULKANMOD_ICD_BYPASS");
     return active_vm && (strcmp(active_vm, "1") == 0 || strcasecmp(active_vm, "true") == 0);
 }
