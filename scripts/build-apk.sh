@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT_DIR="${OUT_DIR:-$ROOT_DIR/out}"
 WORK_DIR="${WORK_DIR:-$ROOT_DIR/build-apk}"
-VERSION="${VERSION:-4.00}"
+VERSION="${VERSION:-4.30}"
 SO_PATH="${1:-$ROOT_DIR/out/arm64-v8a/libremobile.so}"
 
 if [ ! -f "$SO_PATH" ]; then

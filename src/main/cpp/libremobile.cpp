@@ -1,4 +1,5 @@
 #include "libremobile_internal.h"
+#include "shader_cache_prewarm.h"
 
 #include <android/native_window.h>
 #include <atomic>
@@ -135,8 +136,8 @@ void set_gl_compat_env_flags() {
     setenv("force_glsl_extensions_warn", "true", 0);
 
     setenv("MESA_DISK_CACHE_SINGLE_FILE", "1", 0);
-    setenv("MESA_SHADER_CACHE_MAX_SIZE", "2048M", 0);
-    setenv("MESA_GLSL_CACHE_MAX_SIZE", "2048M", 0);
+    setenv("MESA_SHADER_CACHE_MAX_SIZE", "512M", 0);
+    setenv("MESA_GLSL_CACHE_MAX_SIZE", "512M", 0);
 
     setenv("MESA_EXTENSION_OVERRIDE",
            "+GL_EXT_texture_filter_anisotropic "
@@ -278,6 +279,7 @@ void* acquire_mojoexec_vulkan_handle() {
 __attribute__((constructor))
 void libre_on_library_load() {
     LibreMobile_InitCapabilitiesFromEnv();
+    start_shader_cache_prewarm();
     ensure_perf_mods_scanned_before_init();
     uint32_t mods = __atomic_load_n(&active_perf_mods, __ATOMIC_ACQUIRE);
     if (mods == LIBRE_MOD_NONE) return;
@@ -297,10 +299,19 @@ void libre_on_library_load() {
     }
 }
 
+__attribute__((destructor))
+void libre_on_library_unload() {
+    stop_shader_cache_prewarm();
+}
+
 } // namespace libre
 
 LIBRE_EXPORT const char* libre_get_version(void) {
     return LIBRE_MOBILE_VERSION_STR;
+}
+
+LIBRE_EXPORT void libre_start_shader_cache_prewarm(void) {
+    libre::start_shader_cache_prewarm();
 }
 
 LIBRE_EXPORT void LibreMobile_SetCapabilityMask(uint64_t mask) {
@@ -355,7 +366,8 @@ LIBRE_EXPORT void libre_setup_mod_compat(void) {
     if (mods & MOD_VULKANMOD) {
         libre::unset_gl_translation_env_for_vulkanmod();
         setenv("MESA_DISK_CACHE_SINGLE_FILE", "1", 0);
-        setenv("MESA_SHADER_CACHE_MAX_SIZE", "2048M", 0);
+        setenv("MESA_SHADER_CACHE_MAX_SIZE", "512M", 0);
+        setenv("MESA_GLSL_CACHE_MAX_SIZE", "512M", 0);
         return;
     }
 

@@ -43,6 +43,9 @@ const unsigned char* libre_glGetStringi(unsigned int name, int index);
 const unsigned char* glGetStringi(unsigned int name, int index);
 void libre_glGetIntegerv(unsigned int pname, int* params);
 void glGetIntegerv(unsigned int pname, int* params);
+void libre_glShaderSource(unsigned int shader, int count, const char* const* string, const int* length);
+void glShaderSource(unsigned int shader, int count, const char* const* string, const int* length);
+void libre_start_shader_cache_prewarm(void);
 
 void* libre_eglGetProcAddress(const char* procname);
 void libre_adpf_report_swap(void);

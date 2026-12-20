@@ -16,7 +16,7 @@ import java.util.Map;
  * into Android Minecraft: Java Edition launchers.
  */
 public final class LibreMobileSdk {
-    public static final String VERSION = "4.00";
+    public static final String VERSION = "4.30";
     public static final String LIBRARY_NAME = "remobile";
     public static final String LIBRARY_FILENAME = "libremobile.so";
     public static final String COMPAT_ASSET_PATH = "compat/list.txt";
@@ -28,6 +28,7 @@ public final class LibreMobileSdk {
     public static final long CAP_POLYGON_OFFSET_FIX            = 1L << 3;
     public static final long CAP_FORCE_CORE_PROFILE_330        = 1L << 4;
     public static final long CAP_IGNORE_UNSUPPORTED_DSA        = 1L << 5;
+    public static final long CAP_AUTO_GLSL_PRECISION           = 1L << 6;
 
     private LibreMobileSdk() {}
 
@@ -59,6 +60,8 @@ public final class LibreMobileSdk {
                 mask |= CAP_FORCE_CORE_PROFILE_330;
             } else if ("IGNORE_UNSUPPORTED_DSA".equals(token)) {
                 mask |= CAP_IGNORE_UNSUPPORTED_DSA;
+            } else if ("AUTO_GLSL_PRECISION".equals(token)) {
+                mask |= CAP_AUTO_GLSL_PRECISION;
             }
         }
         return mask;
@@ -77,6 +80,7 @@ public final class LibreMobileSdk {
         env.put("MESA_GL_VERSION_OVERRIDE", "4.6");
         env.put("mesa_glthread", "false");
         env.put("MESA_DISK_CACHE_SINGLE_FILE", "1");
+        env.put("MESA_GLSL_CACHE_MAX_SIZE", "512M");
         env.put("vblank_mode", "0");
         env.put("ZINK_DESCRIPTORS", "auto");
         env.put("allow_higher_compat_version", "true");

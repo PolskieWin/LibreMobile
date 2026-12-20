@@ -1,4 +1,6 @@
 #include "libremobile_internal.h"
+#include "glsl_patcher.h"
+#include "shader_cache_prewarm.h"
 
 #include <EGL/egl.h>
 #include <dlfcn.h>
@@ -32,6 +34,12 @@ constexpr unsigned int kGlColorBufferBit = 0x00004000;
 constexpr unsigned int kGlDepthBufferBit = 0x00000100;
 constexpr unsigned int kGlStencilBufferBit = 0x00000400;
 constexpr unsigned int kGlAliasedLineWidthRange = 0x846E;
+constexpr unsigned int kGlShaderType = 0x8B4F;
+constexpr unsigned int kGlFragmentShader = 0x8B30;
+constexpr unsigned int kGlFramebuffer = 0x8D40;
+constexpr unsigned int kGlDrawFramebufferBinding = 0x8CA6;
+constexpr unsigned int kGlDepth = 0x1801;
+constexpr unsigned int kGlStencil = 0x1802;
 constexpr unsigned int kGlTextureFetchBarrierBit = 0x00000008;
 constexpr unsigned int kGlShaderImageAccessBarrierBit = 0x00000020;
 constexpr unsigned int kGlBufferUpdateBarrierBit = 0x00000200;
@@ -64,6 +72,9 @@ using PFNGLMEMORYBARRIERPROC = void (*)(GLbitfield);
 using PFNGLBLITFRAMEBUFFERPROC = void (*)(GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLbitfield, GLenum);
 using PFNGLLINEWIDTHPROC = void (*)(GLfloat);
 using PFNGLPOLYGONOFFSETPROC = void (*)(GLfloat, GLfloat);
+using PFNGLSHADERSOURCEPROC = void (*)(GLuint, GLsizei, const char* const*, const GLint*);
+using PFNGLGETSHADERIVPROC = void (*)(GLuint, GLenum, GLint*);
+using PFNGLINVALIDATEFRAMEBUFFERPROC = void (*)(GLenum, GLsizei, const GLenum*);
 using PFNGLBUFFERSTORAGEPROC = void (*)(GLenum, ptrdiff_t, const void*, GLbitfield);
 using PFNGLNAMEDBUFFERSTORAGEPROC = void (*)(GLuint, ptrdiff_t, const void*, GLbitfield);
 using PFNGLBUFFERDATAPROC = void (*)(GLenum, ptrdiff_t, const void*, GLenum);
@@ -187,6 +198,10 @@ PFNGLMEMORYBARRIERPROC g_real_glMemoryBarrier = nullptr;
 PFNGLBLITFRAMEBUFFERPROC g_real_glBlitFramebuffer = nullptr;
 PFNGLLINEWIDTHPROC g_real_glLineWidth = nullptr;
 PFNGLPOLYGONOFFSETPROC g_real_glPolygonOffset = nullptr;
+PFNGLSHADERSOURCEPROC g_real_glShaderSource = nullptr;
+PFNGLGETSHADERIVPROC g_real_glGetShaderiv = nullptr;
+PFNGLINVALIDATEFRAMEBUFFERPROC g_real_glInvalidateFramebuffer = nullptr;
+bool g_is_mali_gpu = false;
 
 bool g_quirks_probed = false;
 bool g_quirk_strip_coherent_fallback = false;
@@ -404,6 +419,9 @@ void refresh_egl_handles() {
         g_real_glBlitFramebuffer = nullptr;
         g_real_glLineWidth = nullptr;
         g_real_glPolygonOffset = nullptr;
+        g_real_glShaderSource = nullptr;
+        g_real_glGetShaderiv = nullptr;
+        g_real_glInvalidateFramebuffer = nullptr;
 
         auto egpa = reinterpret_cast<PFNEGLGETPROCADDRESSPROC>(dlsym(handle, "eglGetProcAddress"));
         if (egpa && egpa != reinterpret_cast<PFNEGLGETPROCADDRESSPROC>(&eglGetProcAddress) &&
@@ -447,6 +465,7 @@ void init_gl_pointers_internal() {
         return;
     }
 
+    start_shader_cache_prewarm();
     refresh_egl_handles();
 
     if (!g_real_eglGetProcAddress) {
@@ -655,6 +674,20 @@ void resolve_sodium_gl_procs_locked() {
     if (!g_real_glPolygonOffset) {
         g_real_glPolygonOffset = reinterpret_cast<PFNGLPOLYGONOFFSETPROC>(resolve_real_gl_sym("glPolygonOffset"));
     }
+    if (!g_real_glShaderSource) {
+        auto fn = reinterpret_cast<PFNGLSHADERSOURCEPROC>(resolve_real_gl_sym("glShaderSource"));
+        if (fn && fn != reinterpret_cast<PFNGLSHADERSOURCEPROC>(&glShaderSource) &&
+            fn != reinterpret_cast<PFNGLSHADERSOURCEPROC>(&libre_glShaderSource)) {
+            g_real_glShaderSource = fn;
+        }
+    }
+    if (!g_real_glGetShaderiv) {
+        g_real_glGetShaderiv = reinterpret_cast<PFNGLGETSHADERIVPROC>(resolve_real_gl_sym("glGetShaderiv"));
+    }
+    if (!g_real_glInvalidateFramebuffer) {
+        g_real_glInvalidateFramebuffer = reinterpret_cast<PFNGLINVALIDATEFRAMEBUFFERPROC>(
+            resolve_real_gl_sym("glInvalidateFramebuffer"));
+    }
 
     if (!g_quirks_probed && (g_real_glGetString || g_real_eglGetProcAddress)) {
         g_quirks_probed = true;
@@ -684,6 +717,10 @@ void resolve_sodium_gl_procs_locked() {
         if (is_truthy_env(getenv("LIBRE_SODIUM_NO_COHERENT_MAP")) ||
             (vendor && strcasestr(vendor, "ARM") != nullptr && renderer && strcasestr(renderer, "Zink") == nullptr)) {
             g_quirk_strip_coherent_fallback = true;
+        }
+        if ((vendor && strcasestr(vendor, "ARM") != nullptr) ||
+            (renderer && (strcasestr(renderer, "Mali") != nullptr || strcasestr(renderer, "Immortalis") != nullptr))) {
+            g_is_mali_gpu = true;
         }
     }
 }
@@ -824,13 +861,29 @@ void guarded_glFinish(void) {
     pthread_mutex_unlock(&g_proc_mutex);
 
     uint32_t mods = __atomic_load_n(&active_perf_mods, __ATOMIC_ACQUIRE);
-    if ((mods & (MOD_IMMEDIATELYFAST | MOD_SKINLAYERS3D)) != 0 &&
+    if (((mods & (MOD_IMMEDIATELYFAST | MOD_SKINLAYERS3D)) != 0 || g_is_mali_gpu) &&
         (mods & MOD_FLASHBACK) == 0 &&
         !is_truthy_env(getenv("LIBRE_ALLOW_GLFINISH"))) {
         if (flush_fn) flush_fn();
         return;
     }
     if (finish_fn) finish_fn();
+}
+
+void tbdr_invalidate_default_depth_stencil() {
+    if (!g_is_mali_gpu) return;
+    pthread_mutex_lock(&g_proc_mutex);
+    resolve_sodium_gl_procs_locked();
+    PFNGLINVALIDATEFRAMEBUFFERPROC inv_fn = g_real_glInvalidateFramebuffer;
+    PFNGLGETINTEGERVPROC gi_fn = g_real_glGetIntegerv;
+    pthread_mutex_unlock(&g_proc_mutex);
+    if (!inv_fn || !gi_fn) return;
+    GLint draw_fbo = -1;
+    gi_fn(kGlDrawFramebufferBinding, &draw_fbo);
+    if (draw_fbo == 0) {
+        static const GLenum kDiscardAttachments[2] = { kGlDepth, kGlStencil };
+        inv_fn(kGlFramebuffer, 2, kDiscardAttachments);
+    }
 }
 
 void guarded_glReadPixels(GLint x, GLint y, GLsizei width, GLsizei height,
@@ -1147,7 +1200,12 @@ void configure_sodium_gl_backend(int isAdreno, int isMali, int isXclipse) {
     setenv("glsl_zero_init", "false", 0);
     setenv("mesa_glthread", is_truthy_env(getenv("LIBRE_GLTHREAD")) ? "true" : "false", 0);
     setenv("MESA_DISK_CACHE_SINGLE_FILE", "1", 0);
+    setenv("MESA_SHADER_CACHE_MAX_SIZE", "512M", 0);
+    setenv("MESA_GLSL_CACHE_MAX_SIZE", "512M", 0);
     setenv("MESA_SHADER_CACHE_DISABLE", "false", 0);
+    if (isMali) {
+        g_is_mali_gpu = true;
+    }
     setenv("vblank_mode", "0", 0);
     setenv("LIBRE_UNCAPPED_FPS", "1", 0);
 
@@ -1395,6 +1453,47 @@ LIBRE_EXPORT void glGetIntegerv(unsigned int pname, int* params) {
     libre_glGetIntegerv(pname, params);
 }
 
+LIBRE_EXPORT void libre_glShaderSource(unsigned int shader, int count, const char* const* string, const int* length) {
+    libre::init_gl_subsystem_if_needed();
+    libre::refresh_egl_handles();
+
+    pthread_mutex_lock(&libre::g_proc_mutex);
+    libre::resolve_sodium_gl_procs_locked();
+    libre::PFNGLSHADERSOURCEPROC real_fn = libre::g_real_glShaderSource;
+    libre::PFNGLGETSHADERIVPROC get_shader_fn = libre::g_real_glGetShaderiv;
+    bool is_mali = libre::g_is_mali_gpu;
+    pthread_mutex_unlock(&libre::g_proc_mutex);
+
+    if (!real_fn) return;
+
+    uint64_t caps = LibreMobile_GetActiveCapabilities();
+    if ((caps & CAP_AUTO_GLSL_PRECISION) == 0 || count <= 0 || !string) {
+        real_fn(shader, count, string, length);
+        return;
+    }
+
+    libre::GLint shader_type = 0;
+    if (get_shader_fn) {
+        get_shader_fn(shader, libre::kGlShaderType, &shader_type);
+    }
+    bool is_fragment = (shader_type == static_cast<libre::GLint>(libre::kGlFragmentShader));
+    bool force_core_330 = (caps & CAP_FORCE_CORE_PROFILE_330) != 0;
+
+    libre::PatchedShader patched{};
+    if (libre::maybe_patch_glsl_source(count, string, length, is_fragment, is_mali, force_core_330, &patched)) {
+        const char* patched_ptr = patched.data;
+        libre::GLint patched_len = patched.length;
+        real_fn(shader, 1, &patched_ptr, &patched_len);
+        libre::release_patched_shader(&patched);
+        return;
+    }
+    real_fn(shader, count, string, length);
+}
+
+LIBRE_EXPORT void glShaderSource(unsigned int shader, int count, const char* const* string, const int* length) {
+    libre_glShaderSource(shader, count, string, length);
+}
+
 LIBRE_EXPORT void glClear(unsigned int mask) {
     auto fn = __atomic_load_n(&libre::g_real_glClear, __ATOMIC_ACQUIRE);
     if (!fn) {
@@ -1563,6 +1662,13 @@ LIBRE_EXPORT void* libre_eglGetProcAddress(const char* procname) {
             pthread_mutex_unlock(&libre::g_proc_mutex);
             if (available) return reinterpret_cast<void*>(&libre::guarded_glPolygonOffset);
         }
+        if ((caps & CAP_AUTO_GLSL_PRECISION) && strcmp(procname, "glShaderSource") == 0) {
+            pthread_mutex_lock(&libre::g_proc_mutex);
+            libre::resolve_sodium_gl_procs_locked();
+            bool available = (libre::g_real_glShaderSource != nullptr);
+            pthread_mutex_unlock(&libre::g_proc_mutex);
+            if (available) return reinterpret_cast<void*>(&libre_glShaderSource);
+        }
     }
     if (strcmp(procname, "glMultiDrawElementsIndirect") == 0) {
         pthread_mutex_lock(&libre::g_proc_mutex);
@@ -1663,6 +1769,7 @@ LIBRE_EXPORT __eglMustCastToProperFunctionPointerType eglGetProcAddress(const ch
 
 LIBRE_EXPORT EGLBoolean eglSwapBuffers(EGLDisplay dpy, EGLSurface surf) {
     libre::report_adpf_swap_internal();
+    libre::tbdr_invalidate_default_depth_stencil();
     auto fn = libre::g_real_eglSwapBuffers;
     if (!fn) {
         fn = libre::resolve_egl_entry("eglSwapBuffers", reinterpret_cast<libre::PFNEGLSWAPBUFFERSPROC>(&eglSwapBuffers));

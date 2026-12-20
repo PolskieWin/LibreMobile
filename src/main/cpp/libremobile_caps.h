@@ -10,6 +10,7 @@
 #define CAP_POLYGON_OFFSET_FIX              (1ULL << 3)
 #define CAP_FORCE_CORE_PROFILE_330          (1ULL << 4)
 #define CAP_IGNORE_UNSUPPORTED_DSA          (1ULL << 5)
+#define CAP_AUTO_GLSL_PRECISION             (1ULL << 6)
 
 #ifdef __cplusplus
 extern "C" {

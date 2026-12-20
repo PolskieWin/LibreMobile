@@ -21,7 +21,7 @@ public class PluginMainActivity extends Activity {
         root.setPadding(pad, pad, pad, pad);
 
         TextView title = new TextView(this);
-        title.setText("LibreMobile Engine v4.00");
+        title.setText("LibreMobile Engine v4.30");
         title.setTextColor(Color.parseColor("#FFB870"));
         title.setTextSize(22f);
         title.setTypeface(Typeface.DEFAULT_BOLD);
@@ -33,7 +33,7 @@ public class PluginMainActivity extends Activity {
                 "\nRenderer plugin installed (arm64-v8a).\n\n" +
                 "Open LibreLauncher, ZalithLauncher, FCL, or MojoLauncher, " +
                 "go to Video / Renderer settings, and select:\n\n" +
-                "LibreMobile Engine v4.00 (GL 4.6 / Vulkan 1.4)\n\n" +
+                "LibreMobile Engine v4.30 (GL 4.6 / Vulkan 1.4)\n\n" +
                 "Package: org.libre.mobile.renderer\n" +
                 "License: LGPL-3.0-only"
         );

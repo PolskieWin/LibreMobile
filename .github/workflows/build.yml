@@ -12,7 +12,7 @@ on:
         type: boolean
         default: false
       release_tag:
-        description: 'Tag name if manually creating a release (e.g. v4.00)'
+        description: 'Tag name if manually creating a release (e.g. v4.30)'
         type: string
         default: ''
 
@@ -35,7 +35,7 @@ jobs:
           elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             TAG="${GITHUB_REF_NAME}"
           else
-            TAG="v4.00"
+            TAG="v4.30"
           fi
           VERSION="${TAG#v}"
           echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
@@ -142,11 +142,11 @@ jobs:
             - **Standalone Binary & Checksums:** `libremobile-v${{ env.VERSION }}-arm64-v8a.so` and `SHA256SUMS.txt`.
 
             ### Highlights
-            - **Full EGL 1.5 & GL Entrypoint Forwarding**: Added `eglCreatePixmapSurface`, `eglCreatePbufferFromClientBuffer`, `eglCreatePlatformPixmapSurface`, `eglSurfaceAttrib`, `eglBindTexImage`/`eglReleaseTexImage`, `eglCopyBuffers`, `eglCreateSync`/`eglDestroySync`/`eglClientWaitSync`/`eglGetSyncAttrib`/`eglWaitSync`, `eglCreateImage`/`eglDestroyImage`, and `glClear`/`glClearColor`/`glViewport` export guards with safe `libmojort.so` self-interposition protection and prioritized Mesa/MobileGlues EGL handle resolution.
-            - **MediaTek (Mali/Immortalis) & Snapdragon (Adreno) Tuning**: Updated heterogeneous CPU topology affinity to utilize all non-efficiency big+prime cores across `1+3+4`, `2+6`, and `4+4` SoCs, added 10-swap debounced ADPF render-thread handoff tracking, enabled `MESA_DISK_CACHE_SINGLE_FILE=1` single-file shader caching, and added `POJAV_RENDERER=opengles3_libre_mobile` + `LIBGL_ES=3` plugin metadata.
-            - **LibreMobile Layers of Compatibility (Layer 1 + Layer 2)**: Decoupled atomic `uint64_t` capability bitmask (`CAP_EXT_COMPUTE_EMULATION`, `CAP_FBO_BLIT_MULTISAMPLE_FALLBACK`, `CAP_IMMEDIATE_MODE_LINE_SMOOTH`, `CAP_POLYGON_OFFSET_FIX`, `CAP_FORCE_CORE_PROFILE_330`, `CAP_IGNORE_UNSUPPORTED_DSA`) paired with `compat/list.txt` (`RULE_V1`) rules for Sodium 0.6.x–0.9.x Beta, Iris, Flashback, ReplayMod, Axiom, WorldEdit, and Distant Horizons.
-            - **Dual OpenGL & Vulkan F3 Telemetry**: Thread-safe `LibreMobile-${{ env.VERSION }} (<backend>)` OpenGL branding and idempotent `LibreMobile-${{ env.VERSION }} | <GPU>` Vulkan branding.
-            - **Android 15/16 Ready**: Compiled with `-Wl,-z,max-page-size=16384` 16 KB ELF page alignment, `-Oz` + LTO, and stripped symbols.
+            - **Async Pre-Warmed Shader Cache**: Defaults `MESA_DISK_CACHE_SINGLE_FILE=1` and `MESA_GLSL_CACHE_MAX_SIZE=512M` (respecting `1G` overrides for Distant Horizons / Voxy), and spawns a single detached low-priority `pthread` (`nice(10)`) to warm the single-file shader cache into OS page cache via `posix_fadvise(POSIX_FADV_WILLNEED)` + sequential 64 KB `read()` loop.
+            - **Automatic GLSL Precision & Directive Patcher (`CAP_AUTO_GLSL_PRECISION`)**: Lightweight single-pass `glShaderSource` rewriter guarded by a lock-free 64-bit FNV-1a skip cache and a 4 × 64 KB static scratch cell pool (zero heap churn on hot path): hoists misplaced `#extension` directives, injects GLSL ES fragment default precision (`precision highp float;` / `precision mediump int;`), and normalizes desktop `#version 130/140/150/330` mismatches on Mali/Immortalis GPUs when `CAP_FORCE_CORE_PROFILE_330` is active.
+            - **Expanded `RULE_V1` Manifest (`compat/list.txt`)**: Added `AUTO_GLSL_PRECISION` for `sodium`, `embeddium`, `distanthorizons`, and `voxy` (`MESA_GLSL_CACHE_MAX_SIZE=1G`), `immediatelyfast` (`IGNORE_UNSUPPORTED_DSA`, `FBO_BLIT_MULTISAMPLE_FALLBACK`), and `entityculling`/`moreculling` (`POLYGON_OFFSET_FIX`).
+            - **TBDR Optimization (Mali / Immortalis)**: Discards unused default-framebuffer depth/stencil attachments via `glInvalidateFramebuffer` before `eglSwapBuffers` and avoids blocking `glFinish()` calls.
+            - **Full EGL 1.5, Dual OpenGL/Vulkan F3 Telemetry & 16 KB Page Alignment**: Preserves all existing EGL forwarding, big+prime core affinity, ADPF tuning, `-Oz` + LTO + stripped symbols, and `-Wl,-z,max-page-size=16384`.
           files: |
             out/LibreMobile-v${{ env.VERSION }}-Plugin-arm64-v8a.apk
             out/libremobile-v${{ env.VERSION }}-android.aar
