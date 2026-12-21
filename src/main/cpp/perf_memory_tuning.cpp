@@ -124,17 +124,18 @@ struct timespec g_last_swap_time = {0, 0};
 
 size_t g_cached_page_size = 0;
 pfn_mallopt_t g_pfn_mallopt = nullptr;
-bool g_mallopt_resolved = false;
+pthread_once_t g_mallopt_init_once = PTHREAD_ONCE_INIT;
+
+void init_mallopt_once() {
+    g_pfn_mallopt = reinterpret_cast<pfn_mallopt_t>(dlsym(RTLD_DEFAULT, "mallopt"));
+}
 
 inline int32_t get_current_tid() {
     return static_cast<int32_t>(syscall(SYS_gettid));
 }
 
 int invoke_mallopt(int option, int value) {
-    if (!g_mallopt_resolved) {
-        g_pfn_mallopt = reinterpret_cast<pfn_mallopt_t>(dlsym(RTLD_DEFAULT, "mallopt"));
-        g_mallopt_resolved = true;
-    }
+    pthread_once(&g_mallopt_init_once, init_mallopt_once);
     if (g_pfn_mallopt) {
         return g_pfn_mallopt(option, value);
     }

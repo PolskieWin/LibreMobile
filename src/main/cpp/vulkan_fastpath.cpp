@@ -536,7 +536,8 @@ VkPresentModeKHR select_low_latency_present_mode(PFN_vkGetPhysicalDeviceSurfaceP
     if (count > 16) count = 16;
 
     VkPresentModeKHR modes[16];
-    if (fn_modes(phys, surface, &count, modes) != VK_SUCCESS) {
+    VkResult mres = fn_modes(phys, surface, &count, modes);
+    if (mres != VK_SUCCESS && mres != VK_INCOMPLETE) {
         return VK_PRESENT_MODE_FIFO_KHR;
     }
 
@@ -663,7 +664,8 @@ VkResult VKAPI_CALL hook_vkCreateDevice(VkPhysicalDevice physicalDevice,
         if (fn_enum_dev_exts(physicalDevice, nullptr, &avail_count, nullptr) == VK_SUCCESS && avail_count > 0) {
             if (avail_count > 256) avail_count = 256;
             VkExtensionProperties avail[256];
-            if (fn_enum_dev_exts(physicalDevice, nullptr, &avail_count, avail) == VK_SUCCESS) {
+            VkResult dev_ext_res = fn_enum_dev_exts(physicalDevice, nullptr, &avail_count, avail);
+            if (dev_ext_res == VK_SUCCESS || dev_ext_res == VK_INCOMPLETE) {
                 bool supports_mem_fd = false;
                 bool supports_sem_fd = false;
                 for (uint32_t i = 0; i < avail_count; ++i) {
@@ -1333,7 +1335,8 @@ LIBRE_EXPORT int libre_vulkan_init_and_attach_window(void* native_window,
         if (inst_snapshot.enum_phys(instance, &phys_count, nullptr) == VK_SUCCESS && phys_count > 0) {
             if (phys_count > 16) phys_count = 16;
             VkPhysicalDevice devices[16];
-            if (inst_snapshot.enum_phys(instance, &phys_count, devices) == VK_SUCCESS) {
+            VkResult pres = inst_snapshot.enum_phys(instance, &phys_count, devices);
+            if (pres == VK_SUCCESS || pres == VK_INCOMPLETE) {
                 int best_score = -1;
                 for (uint32_t i = 0; i < phys_count; ++i) {
                     VkPhysicalDeviceProperties p{};

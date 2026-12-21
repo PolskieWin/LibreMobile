@@ -136,8 +136,10 @@ Compiler/linker notes (`CMakeLists.txt`):
 3. **`compat/list.txt` (`RULE_V1`) is not parsed in C++:** `mod_inspector.cpp` only scans `.jar` manifests (`fabric.mod.json`, `quilt.mod.json`, `META-INF/neoforge.mods.toml`, `META-INF/mods.toml`) and filename stems for hardcoded `MOD_*` flags. Host launchers must parse `compat/list.txt` and pass `LIBREMOBILE_CAP_MASK` / `LibreMobile_SetCapabilityMask()`.
 4. **Launcher-only env hints in `compat/list.txt`:** `LIBRE_ENABLE_RECORDING_SHIM=1` and `LIBRE_DESKTOP_AWT_STUB=1` are not read in `src/main/cpp/`.
 5. **Unused capability flag:** `CAP_IGNORE_UNSUPPORTED_DSA` (`1ULL << 5`) is defined in `libremobile_caps.h` and parsed in `LibreMobileSdk.java`, but never checked in `src/main/cpp/`.
-6. **Fixed in this revision:**
-   - `sodium_gl_bridge.cpp`: `configure_sodium_gl_backend()` previously hardcoded `vblank_mode=0`, `LIBRE_UNCAPPED_FPS=1`, and `MESA_VK_WSI_PRESENT_MODE=mailbox` before `apply_gpu_profile()`, silently overriding `FORCE_VSYNC=1`. It now honors `FORCE_VSYNC` with `overwrite=0`.
+6. **Fixed in `d595889` and this review:**
+   - `sodium_gl_bridge.cpp`: `configure_sodium_gl_backend()` now honors `FORCE_VSYNC` with `overwrite=0` instead of clobbering it before `apply_gpu_profile()`; `refresh_egl_handles()` now resets `g_allow_*` quirk flags, cached extension state, and `eglSwapBuffers`/`eglSwapInterval` on backend switch; added atomic accesses for `g_is_mali_gpu`, `g_libre_mobile_active`, `g_current_egl_handle`, and `eglSwap*` pointers.
+   - `vulkan_fastpath.cpp`: accepted `VK_INCOMPLETE` in `hook_vkCreateDevice()` (>256 device exts), `select_low_latency_present_mode()`, and `libre_vulkan_init_and_attach_window()`.
+   - `perf_memory_tuning.cpp`: guarded `mallopt` symbol lookup with `pthread_once`.
    - `scripts/build-sdk-zip.sh`: synced `manifest/plugin_metadata.xml` `pojavEnv` with `src/main/AndroidManifest.xml` (added `MESA_GLSL_CACHE_MAX_SIZE=512M` and `LIBRE_MOD_COMPAT_*`).
    - `LibreMobileSdk.java`: added missing defaults (`MESA_SHADER_CACHE_MAX_SIZE`, `MESA_SHADER_CACHE_DISABLE`, `FORCE_VSYNC`, `LIBRE_UNCAPPED_FPS`, `MESA_VK_WSI_PRESENT_MODE`).
 7. **Hardcoded Termux fallback:** `scripts/build-apk.sh` and `scripts/build-aar.sh` default `ANDROID_JAR` to `/data/data/com.termux/files/home/.android-sdk/android.jar` before falling back to `$ANDROID_SDK_ROOT/platforms`.

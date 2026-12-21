@@ -590,10 +590,15 @@ void refresh_egl_handles() {
         return;
     }
 
+    bool switched = false;
     pthread_mutex_lock(&g_proc_mutex);
     if (handle != g_current_egl_handle) {
-        g_current_egl_handle = handle;
+        __atomic_store_n(&g_current_egl_handle, handle, __ATOMIC_RELEASE);
         g_quirks_probed = false;
+        g_allow_buffer_storage_ext = true;
+        g_allow_mdi_ext = true;
+        g_allow_fd_interop_exts = false;
+        switched = true;
         __atomic_store_n(&g_real_glBufferStorage, nullptr, __ATOMIC_RELEASE);
         __atomic_store_n(&g_real_glBufferStorageEXT, nullptr, __ATOMIC_RELEASE);
         __atomic_store_n(&g_real_glNamedBufferStorage, nullptr, __ATOMIC_RELEASE);
@@ -656,23 +661,35 @@ void refresh_egl_handles() {
             glgi != reinterpret_cast<PFNGLGETINTEGERVPROC>(&libre_glGetIntegerv)) {
             g_real_glGetIntegerv = glgi;
         }
+        __atomic_store_n(&g_real_eglSwapBuffers, nullptr, __ATOMIC_RELEASE);
         auto eglsb = reinterpret_cast<PFNEGLSWAPBUFFERSPROC>(dlsym(handle, "eglSwapBuffers"));
         if (eglsb && eglsb != reinterpret_cast<PFNEGLSWAPBUFFERSPROC>(&eglSwapBuffers)) {
-            g_real_eglSwapBuffers = eglsb;
+            __atomic_store_n(&g_real_eglSwapBuffers, eglsb, __ATOMIC_RELEASE);
         }
+        __atomic_store_n(&g_real_eglSwapInterval, nullptr, __ATOMIC_RELEASE);
         auto eglsi = reinterpret_cast<PFNEGLSWAPINTERVALPROC>(dlsym(handle, "eglSwapInterval"));
         if (eglsi && eglsi != reinterpret_cast<PFNEGLSWAPINTERVALPROC>(&eglSwapInterval)) {
-            g_real_eglSwapInterval = eglsi;
+            __atomic_store_n(&g_real_eglSwapInterval, eglsi, __ATOMIC_RELEASE);
         }
     }
     pthread_mutex_unlock(&g_proc_mutex);
+
+    if (switched) {
+        // Drop cached extension queries after releasing g_proc_mutex to avoid lock-order inversion.
+        // Intentionally do not free the prior g_cached_ext_str in case a caller retains the pointer.
+        pthread_mutex_lock(&g_ext_mutex);
+        g_cached_real_ext_count = -1;
+        g_missing_ext_count = 0;
+        g_cached_ext_str = nullptr;
+        pthread_mutex_unlock(&g_ext_mutex);
+    }
 }
 
 void init_gl_pointers_internal() {
     ensure_perf_mods_scanned_before_init();
 
     const char* lm = getenv("LIBRE_MOBILE_ACTIVE");
-    g_libre_mobile_active = !is_falsy_env(lm);
+    __atomic_store_n(&g_libre_mobile_active, !is_falsy_env(lm), __ATOMIC_RELEASE);
 
     if (is_vulkanmod_bypass_active() || check_and_log_mod_conflict()) {
         return;
@@ -1814,7 +1831,7 @@ void configure_sodium_gl_backend(int isAdreno, int isMali, int isXclipse) {
     bool use_mobileglues = is_mobileglues_active();
     setenv("LIBRE_SODIUM_ACTIVE", (mods & MOD_SODIUM) ? "1" : "0", 1);
     setenv("LIBRE_MOBILE_ACTIVE", "1", 1);
-    g_libre_mobile_active = true;
+    __atomic_store_n(&g_libre_mobile_active, true, __ATOMIC_RELEASE);
 
     setenv("MESA_GL_VERSION_OVERRIDE", "4.6", 0);
     setenv("MESA_GLSL_VERSION_OVERRIDE", "460", 0);
@@ -1904,12 +1921,13 @@ LIBRE_EXPORT const unsigned char* libre_glGetString(unsigned int name) {
     libre::resolve_sodium_gl_procs_locked();
     pthread_mutex_unlock(&libre::g_proc_mutex);
 
-    libre::g_libre_mobile_active = !libre::is_falsy_env(getenv("LIBRE_MOBILE_ACTIVE"));
-    if (libre::g_libre_mobile_active) {
+    bool active = !libre::is_falsy_env(getenv("LIBRE_MOBILE_ACTIVE"));
+    __atomic_store_n(&libre::g_libre_mobile_active, active, __ATOMIC_RELEASE);
+    if (active) {
         LibreMobile_InitCapabilitiesFromEnv();
     }
 
-    if (libre::g_libre_mobile_active && name == libre::kGlRenderer) {
+    if (active && name == libre::kGlRenderer) {
         const char* raw_c = libre::g_real_glGetString
                                 ? reinterpret_cast<const char*>(libre::g_real_glGetString(libre::kGlRenderer))
                                 : nullptr;
@@ -1929,7 +1947,7 @@ LIBRE_EXPORT const unsigned char* libre_glGetString(unsigned int name) {
         return reinterpret_cast<const unsigned char*>(libre::g_branded_renderer);
     }
 
-    if (libre::g_libre_mobile_active && name == libre::kGlVersion) {
+    if (active && name == libre::kGlVersion) {
         const char* raw_c = libre::g_real_glGetString
                                 ? reinterpret_cast<const char*>(libre::g_real_glGetString(libre::kGlVersion))
                                 : nullptr;
@@ -2319,7 +2337,7 @@ LIBRE_EXPORT void libre_glShaderSource(unsigned int shader, int count, const cha
     libre::resolve_sodium_gl_procs_locked();
     libre::PFNGLSHADERSOURCEPROC real_fn = libre::g_real_glShaderSource;
     libre::PFNGLGETSHADERIVPROC get_shader_fn = libre::g_real_glGetShaderiv;
-    bool is_mali = libre::g_is_mali_gpu;
+    bool is_mali = __atomic_load_n(&libre::g_is_mali_gpu, __ATOMIC_ACQUIRE);
     pthread_mutex_unlock(&libre::g_proc_mutex);
 
     if (!real_fn) return;
@@ -2673,19 +2691,19 @@ LIBRE_EXPORT void* glXGetProcAddressARB(const unsigned char* procname) {
 LIBRE_EXPORT EGLBoolean eglSwapBuffers(EGLDisplay dpy, EGLSurface surf) {
     libre::report_adpf_swap_internal();
     libre::tbdr_invalidate_default_depth_stencil();
-    auto fn = libre::g_real_eglSwapBuffers;
+    auto fn = __atomic_load_n(&libre::g_real_eglSwapBuffers, __ATOMIC_ACQUIRE);
     if (!fn) {
         fn = libre::resolve_egl_entry("eglSwapBuffers", reinterpret_cast<libre::PFNEGLSWAPBUFFERSPROC>(&eglSwapBuffers));
-        if (fn) libre::g_real_eglSwapBuffers = fn;
+        if (fn) __atomic_store_n(&libre::g_real_eglSwapBuffers, fn, __ATOMIC_RELEASE);
     }
     return fn ? fn(dpy, surf) : EGL_FALSE;
 }
 
 LIBRE_EXPORT EGLBoolean eglSwapInterval(EGLDisplay dpy, EGLint interval) {
-    auto fn = libre::g_real_eglSwapInterval;
+    auto fn = __atomic_load_n(&libre::g_real_eglSwapInterval, __ATOMIC_ACQUIRE);
     if (!fn) {
         fn = libre::resolve_egl_entry("eglSwapInterval", reinterpret_cast<libre::PFNEGLSWAPINTERVALPROC>(&eglSwapInterval));
-        if (fn) libre::g_real_eglSwapInterval = fn;
+        if (fn) __atomic_store_n(&libre::g_real_eglSwapInterval, fn, __ATOMIC_RELEASE);
     }
     return fn ? fn(dpy, interval) : EGL_FALSE;
 }
