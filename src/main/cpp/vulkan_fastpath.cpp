@@ -65,6 +65,7 @@ namespace {
 pthread_mutex_t g_vk_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 void* g_vk_driver_handle = nullptr;
+bool g_is_adreno_hint = false;
 PFN_vkGetInstanceProcAddr g_real_vkGetInstanceProcAddr = nullptr;
 PFN_vkGetDeviceProcAddr g_real_vkGetDeviceProcAddr = nullptr;
 PFN_vkEnumerateInstanceVersion g_real_vkEnumerateInstanceVersion = nullptr;
@@ -72,6 +73,7 @@ PFN_vkCreateInstance g_real_vkCreateInstance = nullptr;
 PFN_vkDestroyInstance g_real_vkDestroyInstance = nullptr;
 PFN_vkCreateDevice g_real_vkCreateDevice = nullptr;
 PFN_vkDestroyDevice g_real_vkDestroyDevice = nullptr;
+PFN_vkEnumeratePhysicalDevices g_real_vkEnumeratePhysicalDevices = nullptr;
 PFN_vkGetPhysicalDeviceProperties g_real_vkGetPhysicalDeviceProperties = nullptr;
 PFN_vkGetPhysicalDeviceProperties2 g_real_vkGetPhysicalDeviceProperties2 = nullptr;
 PFN_vkGetPhysicalDeviceProperties2 g_real_vkGetPhysicalDeviceProperties2KHR = nullptr;
@@ -275,25 +277,46 @@ void* dlopen_vulkan_candidate(const char* candidate) {
     return h;
 }
 
+bool has_explicit_custom_vulkan_driver_env() {
+    static const char* const kDriverEnvKeys[] = {
+        "LIBRE_CUSTOM_VULKAN_DRIVER",
+        "LIBRE_VULKAN_DRIVER",
+        "LIBRE_TURNIP_DRIVER",
+        "VULKAN_DRIVER_PATH",
+        "VK_ICD_FILENAMES",
+        "VK_DRIVER_FILES"
+    };
+    for (const char* key : kDriverEnvKeys) {
+        const char* val = getenv(key);
+        if (val && val[0] != '\0') return true;
+    }
+    return false;
+}
+
 void* acquire_vulkan_driver_locked(const char* custom_driver_path) {
     if (g_vk_driver_handle && (!custom_driver_path || custom_driver_path[0] == '\0')) {
         return g_vk_driver_handle;
     }
+
+    bool allow_custom_probe = (custom_driver_path && custom_driver_path[0] != '\0')
+        || has_explicit_custom_vulkan_driver_env()
+        || g_is_adreno_hint;
 
     void* handle = nullptr;
     if (custom_driver_path && custom_driver_path[0] != '\0') {
         handle = dlopen_vulkan_candidate(custom_driver_path);
     }
 
-    if (!handle) {
+    if (!handle && allow_custom_probe) {
         handle = acquire_mojoexec_vulkan_handle();
     }
-    if (!handle) {
+    if (!handle && allow_custom_probe) {
         handle = dlopen("libmjlvlk.so", RTLD_NOLOAD);
     }
 
     if (!handle) {
         static const char* const kDriverEnvKeys[] = {
+            "LIBRE_CUSTOM_VULKAN_DRIVER",
             "LIBRE_VULKAN_DRIVER",
             "LIBRE_TURNIP_DRIVER",
             "VULKAN_DRIVER_PATH",
@@ -318,22 +341,33 @@ void* acquire_vulkan_driver_locked(const char* custom_driver_path) {
         }
     }
 
-    if (!handle) {
+    if (!handle && g_is_adreno_hint) {
         handle = dlopen("libvulkan_freedreno.so", RTLD_NOLOAD);
     }
-    if (!handle) {
+    if (!handle && g_is_adreno_hint) {
         handle = dlopen("vulkan.adreno.so", RTLD_NOLOAD);
     }
     if (!handle) {
-        handle = dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL);
+#if defined(__LP64__)
+        const char* sys_vk_path = "/system/lib64/libvulkan.so";
+#else
+        const char* sys_vk_path = "/system/lib/libvulkan.so";
+#endif
+        handle = dlopen(sys_vk_path, RTLD_NOW | RTLD_LOCAL);
         if (handle) {
-            LOGI("Loaded system Vulkan loader libvulkan.so (%p)", handle);
+            LOGI("Loaded system Vulkan loader '%s' (%p)", sys_vk_path, handle);
+        } else {
+            const char* err1 = dlerror();
+            handle = dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL);
+            if (handle) {
+                LOGI("Loaded system Vulkan loader libvulkan.so (%p)", handle);
+            } else {
+                const char* err2 = dlerror();
+                LOGW("Failed to acquire Vulkan driver handle (%s: %s; libvulkan.so: %s)",
+                     sys_vk_path, err1 ? err1 : "unknown", err2 ? err2 : "unknown");
+                return nullptr;
+            }
         }
-    }
-
-    if (!handle) {
-        LOGW("Failed to acquire Vulkan driver handle (%s)", dlerror() ? dlerror() : "unknown");
-        return nullptr;
     }
 
     auto self_gipa = reinterpret_cast<PFN_vkGetInstanceProcAddr>(&libre_vkGetInstanceProcAddr);
@@ -350,6 +384,15 @@ void* acquire_vulkan_driver_locked(const char* custom_driver_path) {
         LOGW("Vulkan handle %p lacks vkGetInstanceProcAddr / vk_icdGetInstanceProcAddr", handle);
         return nullptr;
     }
+
+    Dl_info dli{};
+    const char* resolved_path = "unknown";
+    if (dladdr(reinterpret_cast<void*>(gipa), &dli) != 0 && dli.dli_fname) {
+        resolved_path = dli.dli_fname;
+    }
+    LOGI("Resolved Vulkan loader path='%s' handle=%p (adreno_hint=%d, custom_env=%d)",
+         resolved_path, handle, g_is_adreno_hint ? 1 : 0,
+         has_explicit_custom_vulkan_driver_env() ? 1 : 0);
 
     PFN_vkGetDeviceProcAddr gdpa = reinterpret_cast<PFN_vkGetDeviceProcAddr>(
         dlsym(handle, "vkGetDeviceProcAddr"));
@@ -942,6 +985,71 @@ PFN_vkVoidFunction VKAPI_CALL dispatch_device_proc(VkDevice device, const char* 
     return real_gdpa ? real_gdpa(device, pName) : nullptr;
 }
 
+VkResult VKAPI_CALL hook_vkEnumeratePhysicalDevices(
+        VkInstance instance,
+        uint32_t* pPhysicalDeviceCount,
+        VkPhysicalDevice* pPhysicalDevices) {
+    pthread_mutex_lock(&g_vk_mutex);
+    PFN_vkEnumeratePhysicalDevices real_enum = g_real_vkEnumeratePhysicalDevices;
+    PFN_vkGetInstanceProcAddr real_gipa = g_real_vkGetInstanceProcAddr;
+    PFN_vkGetPhysicalDeviceProperties fn_props = g_real_vkGetPhysicalDeviceProperties;
+    void* vk_handle = g_vk_driver_handle;
+    pthread_mutex_unlock(&g_vk_mutex);
+
+    if (!real_enum) {
+        LOGE("vkEnumeratePhysicalDevices: original function pointer is null");
+        return VK_ERROR_INITIALIZATION_FAILED;
+    }
+    VkResult res = real_enum(instance, pPhysicalDeviceCount, pPhysicalDevices);
+    uint32_t count = pPhysicalDeviceCount ? *pPhysicalDeviceCount : 0;
+    LOGI("vkEnumeratePhysicalDevices(list=%d) -> VkResult=%d count=%u",
+         pPhysicalDevices != nullptr ? 1 : 0, static_cast<int>(res), count);
+
+    if ((res == VK_SUCCESS || res == VK_INCOMPLETE) && pPhysicalDevices != nullptr && count > 0) {
+        if (!fn_props && real_gipa) {
+            fn_props = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(
+                real_gipa(instance, "vkGetPhysicalDeviceProperties"));
+        }
+        if (!fn_props && vk_handle) {
+            fn_props = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(
+                dlsym(vk_handle, "vkGetPhysicalDeviceProperties"));
+        }
+        PFN_vkGetPhysicalDeviceQueueFamilyProperties fn_queues = nullptr;
+        if (real_gipa) {
+            fn_queues = reinterpret_cast<PFN_vkGetPhysicalDeviceQueueFamilyProperties>(
+                real_gipa(instance, "vkGetPhysicalDeviceQueueFamilyProperties"));
+        }
+        if (!fn_queues && vk_handle) {
+            fn_queues = reinterpret_cast<PFN_vkGetPhysicalDeviceQueueFamilyProperties>(
+                dlsym(vk_handle, "vkGetPhysicalDeviceQueueFamilyProperties"));
+        }
+        uint32_t inspect = count > 8 ? 8 : count;
+        for (uint32_t i = 0; i < inspect; ++i) {
+            VkPhysicalDeviceProperties props{};
+            if (fn_props) fn_props(pPhysicalDevices[i], &props);
+            uint32_t q_count = 0;
+            uint32_t q_flags_or = 0;
+            if (fn_queues) {
+                fn_queues(pPhysicalDevices[i], &q_count, nullptr);
+                if (q_count > 0) {
+                    uint32_t cap = q_count > 16 ? 16 : q_count;
+                    VkQueueFamilyProperties q_props[16];
+                    fn_queues(pPhysicalDevices[i], &cap, q_props);
+                    for (uint32_t q = 0; q < cap; ++q) {
+                        q_flags_or |= q_props[q].queueFlags;
+                    }
+                }
+            }
+            LOGI("  GPU[%u]: name='%s' type=%u api=%u.%u.%u vendor=0x%04x device=0x%04x queues=%u queueFlags=0x%x",
+                 i, props.deviceName, static_cast<unsigned>(props.deviceType),
+                 VK_VERSION_MAJOR(props.apiVersion), VK_VERSION_MINOR(props.apiVersion),
+                 VK_VERSION_PATCH(props.apiVersion), props.vendorID, props.deviceID,
+                 q_count, q_flags_or);
+        }
+    }
+    return res;
+}
+
 PFN_vkVoidFunction VKAPI_CALL dispatch_instance_proc(VkInstance instance, const char* pName) {
     if (!pName) return nullptr;
     ensure_perf_mods_scanned_before_init();
@@ -998,6 +1106,14 @@ PFN_vkVoidFunction VKAPI_CALL dispatch_instance_proc(VkInstance instance, const 
         pthread_mutex_unlock(&g_vk_mutex);
         return reinterpret_cast<PFN_vkVoidFunction>(&hook_vkDestroyDevice);
     }
+    if (strcmp(pName, "vkEnumeratePhysicalDevices") == 0) {
+        pthread_mutex_lock(&g_vk_mutex);
+        if (fn != reinterpret_cast<PFN_vkVoidFunction>(&hook_vkEnumeratePhysicalDevices)) {
+            g_real_vkEnumeratePhysicalDevices = reinterpret_cast<PFN_vkEnumeratePhysicalDevices>(fn);
+        }
+        pthread_mutex_unlock(&g_vk_mutex);
+        return reinterpret_cast<PFN_vkVoidFunction>(&hook_vkEnumeratePhysicalDevices);
+    }
     if (strcmp(pName, "vkGetPhysicalDeviceProperties") == 0) {
         pthread_mutex_lock(&g_vk_mutex);
         g_real_vkGetPhysicalDeviceProperties = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(fn);
@@ -1048,6 +1164,11 @@ void unset_gl_translation_env_for_vulkanmod() {
         "MESA_GL_VERSION_OVERRIDE",
         "MESA_GLSL_VERSION_OVERRIDE",
         "MESA_EXTENSION_OVERRIDE",
+        "MESA_NO_ERROR",
+        "mesa_glthread",
+        "allow_higher_compat_version",
+        "allow_glsl_extension_directive_midshader",
+        "glsl_zero_init",
         "ZINK_DESCRIPTORS",
         "ZINK_DEBUG",
         "PAN_MESA_DEBUG",
@@ -1095,6 +1216,10 @@ int prepare_vulkanmod_fastpath(int isAdreno, int isMali, int isXclipse, bool exp
     }
 
     apply_fd_and_memory_optimizations();
+
+    pthread_mutex_lock(&g_vk_mutex);
+    g_is_adreno_hint = (isAdreno != 0);
+    pthread_mutex_unlock(&g_vk_mutex);
 
     uint32_t vk_ver = probe_vulkan_api_version_internal();
     if (vk_ver != 0) {
