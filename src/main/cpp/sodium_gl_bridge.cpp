@@ -1677,17 +1677,6 @@ void init_gl_subsystem_if_needed() {
     pthread_once(&g_gl_init_once, init_gl_pointers_internal);
 }
 
-void reset_gl_extension_caches() {
-    pthread_mutex_lock(&g_ext_mutex);
-    free(g_cached_ext_str);
-    g_cached_ext_str = nullptr;
-    free(g_fallback_ext_str);
-    g_fallback_ext_str = nullptr;
-    g_cached_real_ext_count = -1;
-    g_missing_ext_count = 0;
-    pthread_mutex_unlock(&g_ext_mutex);
-}
-
 void configure_sodium_gl_backend(int isAdreno, int isMali, int isXclipse) {
     if (check_and_log_mod_conflict()) return;
 

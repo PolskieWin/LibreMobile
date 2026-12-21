@@ -1,3 +1,4 @@
+build/
 build-*/
 out/
 *.apk
@@ -8,4 +9,4 @@ out/
 *.keystore
 *.p12
 *.env
-website10.txt
+.DS_Store

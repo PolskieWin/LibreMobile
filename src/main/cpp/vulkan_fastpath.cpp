@@ -1290,9 +1290,9 @@ LIBRE_EXPORT int libre_vulkan_init_and_attach_window(void* native_window,
     VkApplicationInfo app_info{};
     app_info.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
     app_info.pApplicationName = "LibreMobile";
-    app_info.applicationVersion = VK_MAKE_API_VERSION(0, 3, 80, 0);
+    app_info.applicationVersion = VK_MAKE_API_VERSION(0, 4, 30, 0);
     app_info.pEngineName = "LibreMobile";
-    app_info.engineVersion = VK_MAKE_API_VERSION(0, 3, 80, 0);
+    app_info.engineVersion = VK_MAKE_API_VERSION(0, 4, 30, 0);
     app_info.apiVersion = target_api;
 
     VkInstanceCreateInfo inst_ci{};

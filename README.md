@@ -39,7 +39,7 @@ LibreMobile keeps native graphics hooks completely decoupled from hardcoded mod 
 3. **Dual OpenGL & Vulkan F3 Telemetry + Vulkan 1.4 Fast-Path**
    - Thread-safe `LibreMobile-4.30 (<backend>)` OpenGL `GL_RENDERER` / `GL_VERSION` branding (preserving leading numeric GL version for LWJGL 3 / Sodium / Iris) and idempotent `LibreMobile-4.30 | <GPU>` Vulkan `vkGetPhysicalDeviceProperties`/`2` branding.
    - Direct Vulkan 1.4 ICD fast-path (`vkGetInstanceProcAddr` / `vkGetDeviceProcAddr`, `VkAndroidSurfaceCreateInfoKHR`, `MAILBOX`/`IMMEDIATE` present modes, `VK_IMAGE_USAGE_TRANSFER_SRC_BIT`, external memory/semaphore FD interop).
-   - Sodium/Iris/ImmediatelyFast/Flashback/Voxy GL 4.6 bridge (`glBufferStorage`, `glMapBufferRange`, MDI emulation fallback, `glFinish` stall mitigation, PBO alignment, MRT `>= 8`, full EGL 1.5 surface/sync/image symbol forwarding, `glClear`/`glClearColor`/`glViewport` export guards, `libmojort.so` self-interposition guard, and `MESA_DISK_CACHE_SINGLE_FILE=1` + `MESA_GLSL_CACHE_MAX_SIZE=512M` async pre-warmed shader cache, and TBDR `glInvalidateFramebuffer` default depth/stencil discard on Mali/Immortalis).
+   - Sodium/Iris/ImmediatelyFast/Flashback/Voxy GL 4.6 bridge (`glBufferStorage`, `glMapBufferRange`, MDI emulation fallback, `glFinish` stall mitigation, PBO alignment, MRT `>= 8`, `glEnable`/`glDisable` GLES capability filtering with one-time unhandled-enum logging, `GL_PROXY_TEXTURE_1D/2D/3D/CUBE_MAP/2D_ARRAY` probing, full EGL 1.5 surface/sync/image symbol forwarding, `glClear`/`glClearColor`/`glViewport` export guards, `libmojort.so` self-interposition guard, and `MESA_DISK_CACHE_SINGLE_FILE=1` + `MESA_GLSL_CACHE_MAX_SIZE=512M` async pre-warmed shader cache, and TBDR `glInvalidateFramebuffer` default depth/stencil discard on Mali/Immortalis).
    - MediaTek (Mali/Immortalis) & Snapdragon (Adreno) heterogeneous big+prime core affinity (`1+3+4` / `2+6` / `4+4`), debounced ADPF render-thread handoff reporting, and off-heap memory trimming.
 
 ---
@@ -126,7 +126,9 @@ VERSION=4.30 bash scripts/build-sdk-zip.sh build-arm64/libremobile.so
 
 | Variable | Example | Description |
 |---|---|---|
-| `LIBRE_MOBILE_ACTIVE` | `1` | Enables LibreMobile GL/Vulkan runtime hooks and F3 branding |
+| `LIBRE_MOBILE_ACTIVE` | `1` (default) | Defaults to active when `libremobile.so` is loaded; set to `0`/`false` to disable GL hooks and F3 branding |
+| `LIBRE_GRAPHICS_API` | `vulkan` | Routes directly to native Vulkan ICD without Zink/GL overrides (e.g., Minecraft 26.2+ `preferredGraphicsBackend:vulkan`) |
+| `FORCE_VSYNC` | `1` or `0` | Forces `MESA_VK_WSI_PRESENT_MODE=fifo` when `1`/`true`; otherwise prefers `mailbox` |
 | `LIBREMOBILE_CAP_MASK` | `0x30` | Hex/decimal bitmask of Layer 1 `CAP_*` flags |
 | `LIBRE_REAL_EGL` | `libEGL_mesa.so` | Explicit backing EGL library path/name if auto-discovery is overridden |
 | `LIBRE_SODIUM_BACKEND` | `zink` or `mobileglues` | Selects underlying GL 4.6 translation backend |
