@@ -80,8 +80,13 @@ public final class LibreMobileSdk {
         env.put("MESA_GL_VERSION_OVERRIDE", "4.6");
         env.put("mesa_glthread", "false");
         env.put("MESA_DISK_CACHE_SINGLE_FILE", "1");
+        env.put("MESA_SHADER_CACHE_MAX_SIZE", "512M");
         env.put("MESA_GLSL_CACHE_MAX_SIZE", "512M");
+        env.put("MESA_SHADER_CACHE_DISABLE", "false");
+        env.put("FORCE_VSYNC", "0");
+        env.put("LIBRE_UNCAPPED_FPS", "1");
         env.put("vblank_mode", "0");
+        env.put("MESA_VK_WSI_PRESENT_MODE", "mailbox");
         env.put("ZINK_DESCRIPTORS", "auto");
         env.put("allow_higher_compat_version", "true");
         env.put("allow_glsl_extension_directive_midshader", "true");

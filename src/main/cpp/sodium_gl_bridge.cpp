@@ -1838,8 +1838,10 @@ void configure_sodium_gl_backend(int isAdreno, int isMali, int isXclipse) {
     if (isXclipse) {
         __atomic_store_n(&g_is_xclipse_gpu, true, __ATOMIC_RELEASE);
     }
-    setenv("vblank_mode", "0", 0);
-    setenv("LIBRE_UNCAPPED_FPS", "1", 0);
+    bool vsync_forced = is_truthy_env(getenv("FORCE_VSYNC"));
+    setenv("FORCE_VSYNC", vsync_forced ? "1" : "0", 0);
+    setenv("vblank_mode", vsync_forced ? "1" : "0", 0);
+    setenv("LIBRE_UNCAPPED_FPS", vsync_forced ? "0" : "1", 0);
 
     if (mods & MOD_IMMEDIATELYFAST) {
         setenv("LIBRE_IMMEDIATELYFAST_FAST_VBO", "1", 1);
@@ -1865,7 +1867,7 @@ void configure_sodium_gl_backend(int isAdreno, int isMali, int isXclipse) {
         setenv("LIBRE_SODIUM_BACKEND", "zink", 1);
         setenv("MESA_LOADER_DRIVER_OVERRIDE", "zink", 1);
         setenv("ZINK_DESCRIPTORS", "auto", 1);
-        setenv("MESA_VK_WSI_PRESENT_MODE", "mailbox", 0);
+        setenv("MESA_VK_WSI_PRESENT_MODE", vsync_forced ? "fifo" : "mailbox", 0);
 
         uint32_t vk_ver = probe_vulkan_api_version_internal();
         if (vk_ver != 0) {

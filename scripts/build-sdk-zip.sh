@@ -34,7 +34,7 @@ sed "s/__VERSION__/${VERSION}/g" > "$WORK_DIR/sdk/manifest/plugin_metadata.xml" 
 <meta-data android:name="zalithRendererPlugin" android:value="true" />
 <meta-data android:name="renderer" android:value="libre_mobile:libremobile.so:libremobile.so" />
 <meta-data android:name="des" android:value="LibreMobile Engine v__VERSION__ (GL 4.6 / Vulkan 1.4)" />
-<meta-data android:name="pojavEnv" android:value="POJAV_RENDERER=opengles3_libre_mobile:LIBGL_ES=3:LIBRE_MOBILE_ACTIVE=1:MESA_LOADER_DRIVER_OVERRIDE=zink:MESA_GLSL_VERSION_OVERRIDE=460:MESA_GL_VERSION_OVERRIDE=4.6:allow_higher_compat_version=true:allow_glsl_extension_directive_midshader=true:glsl_zero_init=false:mesa_glthread=false:MESA_DISK_CACHE_SINGLE_FILE=1:vblank_mode=0:LIBRE_UNCAPPED_FPS=1:MESA_VK_WSI_PRESENT_MODE=mailbox:ZINK_DESCRIPTORS=auto" />
+<meta-data android:name="pojavEnv" android:value="POJAV_RENDERER=opengles3_libre_mobile:LIBGL_ES=3:LIBRE_MOBILE_ACTIVE=1:MESA_LOADER_DRIVER_OVERRIDE=zink:MESA_GLSL_VERSION_OVERRIDE=460:MESA_GL_VERSION_OVERRIDE=4.6:allow_higher_compat_version=true:allow_glsl_extension_directive_midshader=true:glsl_zero_init=false:mesa_glthread=false:MESA_DISK_CACHE_SINGLE_FILE=1:MESA_GLSL_CACHE_MAX_SIZE=512M:vblank_mode=0:LIBRE_UNCAPPED_FPS=1:MESA_VK_WSI_PRESENT_MODE=mailbox:ZINK_DESCRIPTORS=auto:LIBRE_MOD_COMPAT_SOAK_DRAIN=1:LIBRE_MOD_COMPAT_VOXY_LOD=1:LIBRE_MOD_COMPAT_DH_LOD=1:LIBRE_MOD_COMPAT_FLASHBACK=1:LIBRE_MOD_COMPAT_E4MC=1:LIBRE_MOD_COMPAT_IMMEDIATELYFAST=1:LIBRE_MOD_COMPAT_IRIS=1:LIBRE_MOD_COMPAT_C2ME=1:LIBRE_MOD_COMPAT_ENTITYCULLING=1:LIBRE_MOD_COMPAT_MODERNFIX=1:LIBRE_MOD_COMPAT_SKINLAYERS3D=1" />
 EOF
 
 sed "s/__VERSION__/${VERSION}/g" > "$WORK_DIR/sdk/SDK_INTEGRATION.md" <<'EOF'

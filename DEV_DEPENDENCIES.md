@@ -136,7 +136,10 @@ Compiler/linker notes (`CMakeLists.txt`):
 3. **`compat/list.txt` (`RULE_V1`) is not parsed in C++:** `mod_inspector.cpp` only scans `.jar` manifests (`fabric.mod.json`, `quilt.mod.json`, `META-INF/neoforge.mods.toml`, `META-INF/mods.toml`) and filename stems for hardcoded `MOD_*` flags. Host launchers must parse `compat/list.txt` and pass `LIBREMOBILE_CAP_MASK` / `LibreMobile_SetCapabilityMask()`.
 4. **Launcher-only env hints in `compat/list.txt`:** `LIBRE_ENABLE_RECORDING_SHIM=1` and `LIBRE_DESKTOP_AWT_STUB=1` are not read in `src/main/cpp/`.
 5. **Unused capability flag:** `CAP_IGNORE_UNSUPPORTED_DSA` (`1ULL << 5`) is defined in `libremobile_caps.h` and parsed in `LibreMobileSdk.java`, but never checked in `src/main/cpp/`.
-6. **Metadata drift:** `scripts/build-sdk-zip.sh` omits `MESA_GLSL_CACHE_MAX_SIZE=512M` and the `LIBRE_MOD_COMPAT_*` flags present in `src/main/AndroidManifest.xml`.
+6. **Fixed in this revision:**
+   - `sodium_gl_bridge.cpp`: `configure_sodium_gl_backend()` previously hardcoded `vblank_mode=0`, `LIBRE_UNCAPPED_FPS=1`, and `MESA_VK_WSI_PRESENT_MODE=mailbox` before `apply_gpu_profile()`, silently overriding `FORCE_VSYNC=1`. It now honors `FORCE_VSYNC` with `overwrite=0`.
+   - `scripts/build-sdk-zip.sh`: synced `manifest/plugin_metadata.xml` `pojavEnv` with `src/main/AndroidManifest.xml` (added `MESA_GLSL_CACHE_MAX_SIZE=512M` and `LIBRE_MOD_COMPAT_*`).
+   - `LibreMobileSdk.java`: added missing defaults (`MESA_SHADER_CACHE_MAX_SIZE`, `MESA_SHADER_CACHE_DISABLE`, `FORCE_VSYNC`, `LIBRE_UNCAPPED_FPS`, `MESA_VK_WSI_PRESENT_MODE`).
 7. **Hardcoded Termux fallback:** `scripts/build-apk.sh` and `scripts/build-aar.sh` default `ANDROID_JAR` to `/data/data/com.termux/files/home/.android-sdk/android.jar` before falling back to `$ANDROID_SDK_ROOT/platforms`.
 8. **Single ABI only:** Builds and packages `arm64-v8a` only (no `armeabi-v7a`, `x86`, `x86_64`).
 9. **No Gradle build, CMake `install()`, or automated tests:** CI checks ELF dynamic libs, 16 KB `LOAD` alignment, exported symbols (131 `LIBRE_EXPORT` symbols across 5 `.cpp` files), and archive contents.
@@ -144,7 +147,61 @@ Compiler/linker notes (`CMakeLists.txt`):
 
 ---
 
-## 5. Build & Verification Commands
+## 5. Launcher Integration Checklist (Minecraft: Java Edition on Android)
+
+Everything a launcher developer must add or check before launching Minecraft with LibreMobile:
+
+### A. Packaging, ABIs & Manifest
+- [ ] Bundle `libremobile.so` (`arm64-v8a`, `minSdkVersion 24`, 16 KB ELF page-aligned).
+- [ ] Bundle at least one runtime backend:
+  - Mesa (`libEGL_mesa.so` + `libgallium_dri.so` built with Zink & Kopper + `libdrm.so` if required + Turnip `libvulkan_freedreno.so` for Adreno), and/or
+  - MobileGlues (`libmobileglues.so`), or
+  - Rely on system/custom Vulkan ICD (`libvulkan.so`) for native Vulkan mode.
+- [ ] Verify every bundled `.so` (including backend libs) is 16 KB `LOAD`-aligned (`0x4000`) for Android 15/16.
+- [ ] Copy `compat/list.txt` into `assets/compat/list.txt` (optional HTTPS OTA refresh from `https://polskiewin.github.io/compat/list.txt` with schema validation and env-key allowlist).
+- [ ] Keep ProGuard/R8 rules from `sdk/proguard.txt` (`org.libre.mobile.sdk.**` and `LibreMobileRenderSpec` native methods).
+- [ ] If loading external plugin APKs, discover `<application>` `<meta-data>`: `fclPlugin`, `zalithRendererPlugin`, `renderer`, `des`, `pojavEnv`.
+- [ ] Set `android:extractNativeLibs="true"` if `dlopen()` loads libraries directly from `nativeLibraryDir`.
+
+### B. Pre-Launch Mod Inspection & Layer 2 Rules
+- [ ] Scan `<gameDir>/mods/*.jar` (`fabric.mod.json`, `quilt.mod.json`, `META-INF/neoforge.mods.toml`, `META-INF/mods.toml`, and filename regexes) plus JVM `-D` flags (`SYS_PROP`).
+- [ ] Parse `RULE_V1|<MATCH_TYPE>|<PATTERN>|<FLAGS_CSV>|<EXTRA_ENVS>` from `compat/list.txt` using a strict graphics env-key allowlist (`LIBRE_`, `MESA_`, `ZINK_`, `TU_`, `FD_`, `RADV_`, `PAN_`, `GALLIUM_`, `GL_`, `VK_`, `allow_`, `mesa_`, `glsl_`, `vblank_mode`).
+- [ ] Reject/warn on incompatible combinations before launch: `VulkanMod` + `Sodium`, `VulkanMod` + `Iris`, and `Iris` + native Vulkan mode (`preferredGraphicsBackend:vulkan`).
+- [ ] Handle launcher-only `compat/list.txt` hints yourself: pass `-Dlibre.desktop.awt.stub=1` for `LIBRE_DESKTOP_AWT_STUB=1` (Axiom) and implement any recording shim for `LIBRE_ENABLE_RECORDING_SHIM=1` (Flashback/ReplayMod).
+
+### C. Mode Detection & Environment Variables (Before JVM Spawn)
+- [ ] Clear stale renderer env vars (`LIBGL_EGL`, `LIBGL_GLES`, `LIBRE_MOBILE_ACTIVE`, `MESA_LOADER_DRIVER_OVERRIDE`, `MESA_GL_VERSION_OVERRIDE`, `MESA_GLSL_VERSION_OVERRIDE`, `POJAV_RENDERER`) when switching renderers or falling back.
+- [ ] Read `<gameDir>/options.txt` for `preferredGraphicsBackend:vulkan` (Minecraft 26.2+):
+  - **Native Vulkan:** set `LIBRE_GRAPHICS_API=vulkan`, `LIBRE_VULKANMOD_ICD_BYPASS=1`, and unset GL/Zink overrides (`MESA_LOADER_DRIVER_OVERRIDE`, `MESA_GL_VERSION_OVERRIDE`, `MESA_GLSL_VERSION_OVERRIDE`, `MESA_EXTENSION_OVERRIDE`, `ZINK_DESCRIPTORS`, `ZINK_DEBUG`, `MESA_NO_ERROR`, `LIBGL_NOERROR`, `mesa_glthread`, `allow_higher_compat_version`, `allow_glsl_extension_directive_midshader`, `glsl_zero_init`).
+  - **Mesa (Zink + Kopper):** set `LIBRE_SODIUM_BACKEND=zink`, `MESA_LOADER_DRIVER_OVERRIDE=zink`, `MESA_GL_VERSION_OVERRIDE=4.6`, `MESA_GLSL_VERSION_OVERRIDE=460`, `ZINK_DESCRIPTORS=auto` (plus `ZINK_DEBUG=compact` on Mali/Immortalis).
+  - **MobileGlues:** set `LIBRE_SODIUM_BACKEND=mobileglues` and unset `MESA_LOADER_DRIVER_OVERRIDE`.
+- [ ] Set `MESA_NO_ERROR=1` and `LIBGL_NOERROR=1` **only** when `CAP_FBO_BLIT_MULTISAMPLE_FALLBACK` (`0x02`) is **not** set.
+- [ ] Set VSync flags consistently: `FORCE_VSYNC=1`/`0`, `vblank_mode=1`/`0`, `LIBRE_UNCAPPED_FPS=0`/`1`, `MESA_VK_WSI_PRESENT_MODE=fifo`/`mailbox`.
+- [ ] Configure writable shader cache paths: `MESA_SHADER_CACHE_DIR`, `MESA_GLSL_CACHE_DIR`, `MESA_DISK_CACHE_SINGLE_FILE=1`, `MESA_SHADER_CACHE_DISABLE=false`, `MESA_SHADER_CACHE_MAX_SIZE=512M` / `MESA_GLSL_CACHE_MAX_SIZE=512M` (`1024M` on Xclipse IMR; `1G` via `compat/list.txt` for Distant Horizons / Voxy).
+- [ ] Set `LIBRE_MOBILE_ACTIVE=1`, `LIBREMOBILE_CAP_MASK=0x...`, and `LIBRE_MODS_DIR` (or `POJAV_GAME_DIR` / `LIBRE_GAME_DIR` / `GAME_DIR`).
+- [ ] Apply `compat/list.txt` env overrides **last** so defaults do not overwrite them.
+
+### D. Native Loading, LWJGL & Lifecycle
+- [ ] Export `LD_LIBRARY_PATH`, `-Dorg.lwjgl.librarypath`, and `-Dorg.lwjgl.system.SharedLibraryExtractPath` including `nativeLibraryDir` and any external driver dirs.
+- [ ] Set `LIBRE_REAL_EGL` (or `LIBRE_VERSION_NATIVES_DIR` / `POJAV_NATIVE_LIB_DIR`) if `libEGL_mesa.so` or `libmobileglues.so` is not on the default linker path.
+- [ ] Pass LWJGL library properties: `-Dorg.lwjgl.opengl.libname=<GL wrapper lib>`, `-Dorg.lwjgl.vulkan.libname=libvulkan.so` (and optional `-Djna.tmpdir=...`, `-Dio.netty.native.workdir=...`, `-Dvulkanmod.renderdoc=false`).
+- [ ] On Adreno/Snapdragon devices with custom Turnip drivers, pass the `.so` or ICD `.json` via `LIBRE_TURNIP_DRIVER` / `LIBRE_VULKAN_DRIVER` / `VK_ICD_FILENAMES` / `VK_DRIVER_FILES` (respect driver `minApi`).
+- [ ] `chdir` to `<gameDir>` before starting the JVM.
+- [ ] Before calling into GL/Vulkan, pass capabilities via `LIBREMOBILE_CAP_MASK` env var, `LibreMobile_SetCapabilityMask()`, or `LibreMobileRenderSpec.nativeSetCapabilityMask()`.
+- [ ] In native Vulkan mode, attach a valid Android `Surface` via `nativeSetupVulkanSurface()` / `libre_vulkan_init_and_attach_window()`.
+- [ ] In GL/EGL mode, route `eglSwapBuffers` through `libremobile.so` so ADPF pacing and TBDR `glInvalidateFramebuffer` discard execute.
+- [ ] Forward Android `onTrimMemory(level)` to `libre_trim_memory(level)` / `nativeTrimMemory(level)` (`level >= 40` calls `M_PURGE_ALL`).
+- [ ] Provide a renderer fallback path if `setupRenderer()` fails (clear stale env vars before applying fallback env).
+
+### E. Runtime Verification Checks
+- [ ] Check `adb logcat -s LibreMobile` for `Activating LibreMobile Engine v4.30`, scanned mods mask, backend selection (`Zink over Vulkan ...`, `MobileGlues`, or `native Vulkan fast-path`), and zero `ERROR:` conflict / missing-EGL messages.
+- [ ] Confirm Minecraft **F3** shows `LibreMobile-4.30 (...)` with a leading numeric GL version in GL mode, or `LibreMobile-4.30 | <GPU>` in Vulkan mode.
+- [ ] Confirm shader cache files appear in `$MESA_SHADER_CACHE_DIR` (`mesa_shader_cache_sf` / `mesa_shader_cache_db`).
+- [ ] Confirm `FORCE_VSYNC=1` logs `present=fifo` (no forced `mailbox` override).
+
+---
+
+## 6. Build & Verification Commands
 
 ```bash
 cmake -S . -B build-arm64 \
