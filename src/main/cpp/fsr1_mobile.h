@@ -29,12 +29,14 @@ Fsr1Config fsr1_read_config_from_env();
  * @param surface_w Optional live EGL surface width (<= 0 falls back to GL_VIEWPORT).
  * @param surface_h Optional live EGL surface height (<= 0 falls back to GL_VIEWPORT).
  * @param gl_epoch  Current EGL context generation epoch; drops stale handles on change.
+ * @param current_ctx Optional current EGLContext handle; drops stale handles on change.
  * @param is_desktop_gl True if active backend is desktop GL (tries #version 330 core first).
  * @param resolve_proc Function resolver returning real driver GL entrypoints.
  */
 void fsr1_run_before_swap(int surface_w,
                           int surface_h,
                           uint32_t gl_epoch,
+                          void* current_ctx,
                           bool is_desktop_gl,
                           Fsr1ResolveProc resolve_proc);
 

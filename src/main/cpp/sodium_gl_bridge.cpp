@@ -2536,11 +2536,14 @@ LIBRE_EXPORT const unsigned char* libre_glGetStringi(unsigned int name, int inde
             return glgsi(name, raw_index);
         }
 
-        size_t extra_idx = static_cast<size_t>(index - visible_real_count);
-        const char* ext = (extra_idx < libre::g_missing_ext_count) ? libre::g_missing_exts[extra_idx] : nullptr;
-        pthread_mutex_unlock(&libre::g_ext_mutex);
-
-        if (ext) return reinterpret_cast<const unsigned char*>(ext);
+        if (index >= visible_real_count) {
+            size_t extra_idx = static_cast<size_t>(index - visible_real_count);
+            const char* ext = (extra_idx < libre::g_missing_ext_count) ? libre::g_missing_exts[extra_idx] : nullptr;
+            pthread_mutex_unlock(&libre::g_ext_mutex);
+            if (ext) return reinterpret_cast<const unsigned char*>(ext);
+        } else {
+            pthread_mutex_unlock(&libre::g_ext_mutex);
+        }
     }
     if (glgsi) {
         return glgsi(name, index);
@@ -3195,6 +3198,7 @@ LIBRE_EXPORT EGLBoolean eglSwapBuffers(EGLDisplay dpy, EGLSurface surf) {
     if (!libre::is_vulkanmod_bypass_active() && __atomic_load_n(&libre::g_libre_mobile_active, __ATOMIC_ACQUIRE)) {
         EGLint surf_w = 0;
         EGLint surf_h = 0;
+        void* current_ctx = nullptr;
         if (dpy != EGL_NO_DISPLAY && surf != EGL_NO_SURFACE) {
             auto qs = libre::resolve_egl_entry("eglQuerySurface", reinterpret_cast<libre::PFNEGLQUERYSURFACEPROC>(&eglQuerySurface));
             if (qs) {
@@ -3202,9 +3206,13 @@ LIBRE_EXPORT EGLBoolean eglSwapBuffers(EGLDisplay dpy, EGLSurface surf) {
                 qs(dpy, surf, EGL_HEIGHT, &surf_h);
             }
         }
+        auto get_ctx = libre::resolve_egl_entry("eglGetCurrentContext", reinterpret_cast<libre::PFNEGLGETCURRENTCONTEXTPROC>(&eglGetCurrentContext));
+        if (get_ctx) {
+            current_ctx = reinterpret_cast<void*>(get_ctx());
+        }
+        libre::GlBackendCaps caps = libre::get_backend_caps();
         uint32_t epoch = __atomic_load_n(&libre::g_gl_state_epoch, __ATOMIC_ACQUIRE);
-        bool is_desktop = __atomic_load_n(&libre::g_backend_is_desktop_gl, __ATOMIC_ACQUIRE);
-        libre::fsr1_run_before_swap(surf_w, surf_h, epoch, is_desktop, libre::fsr1_resolve_gl_sym);
+        libre::fsr1_run_before_swap(surf_w, surf_h, epoch, current_ctx, caps.is_desktop_gl, libre::fsr1_resolve_gl_sym);
     }
     libre::tbdr_invalidate_default_depth_stencil();
     auto fn = __atomic_load_n(&libre::g_real_eglSwapBuffers, __ATOMIC_ACQUIRE);

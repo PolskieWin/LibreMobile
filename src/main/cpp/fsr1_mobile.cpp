@@ -61,6 +61,8 @@ constexpr GLenum kGlScissorTest = 0x0C11u;
 constexpr GLenum kGlStencilTest = 0x0B90u;
 constexpr GLenum kGlDither = 0x0BD0u;
 constexpr GLenum kGlFramebufferSrgb = 0x8DB9u;
+constexpr GLenum kGlPixelUnpackBuffer = 0x88ECu;
+constexpr GLenum kGlPixelUnpackBufferBinding = 0x88EFu;
 
 using PFN_glCreateShader = GLuint (*)(GLenum);
 using PFN_glShaderSource = void (*)(GLuint, GLsizei, const GLchar* const*, const GLint*);
@@ -91,6 +93,7 @@ using PFN_glDeleteVertexArrays = void (*)(GLsizei, const GLuint*);
 using PFN_glBindVertexArray = void (*)(GLuint);
 using PFN_glBindSampler = void (*)(GLuint, GLuint);
 using PFN_glBindFramebuffer = void (*)(GLenum, GLuint);
+using PFN_glBindBuffer = void (*)(GLenum, GLuint);
 using PFN_glGetIntegerv = void (*)(GLenum, GLint*);
 using PFN_glGetBooleanv = void (*)(GLenum, GLboolean*);
 using PFN_glIsEnabled = GLboolean (*)(GLenum);
@@ -131,6 +134,7 @@ struct Fsr1Procs {
     PFN_glBindVertexArray bind_vao;
     PFN_glBindSampler bind_sampler;
     PFN_glBindFramebuffer bind_fbo;
+    PFN_glBindBuffer bind_buffer;
     PFN_glGetIntegerv get_integer_v;
     PFN_glGetBooleanv get_boolean_v;
     PFN_glIsEnabled is_enabled;
@@ -147,8 +151,8 @@ struct Fsr1State {
     Fsr1Config config;
     bool permanently_disabled;
     bool initialized;
-    bool is_desktop_gl_shader;
     uint32_t epoch;
+    void* last_ctx;
     GLuint program;
     GLuint vao;
     GLuint copy_tex;
@@ -166,7 +170,7 @@ Fsr1State g_fsr1 = {};
 
 // Fullscreen triangle generated from gl_VertexID (no VBO needed).
 const char* const kFsr1VertBody =
-    "out vec2 vUv;\n"
+    "out highp vec2 vUv;\n"
     "void main() {\n"
     "    vec2 p = vec2((gl_VertexID == 1) ? 3.0 : -1.0,\n"
     "                  (gl_VertexID == 2) ? 3.0 : -1.0);\n"
@@ -175,17 +179,18 @@ const char* const kFsr1VertBody =
     "}\n";
 
 // Mobile-tuned FP16 (mediump) FSR 1 fragment pass: directional EASU reconstruction + RCAS sharpening.
+// Keep UV coordinates and texel step highp to avoid 10-bit FP16 quantization shimmer above 1024px.
 const char* const kFsr1FragBody =
     "uniform sampler2D uTex;\n"
-    "uniform mediump vec2 uTexelSize;\n"
+    "uniform highp vec2 uTexelSize;\n"
     "uniform mediump float uSharpness;\n"
-    "in mediump vec2 vUv;\n"
+    "in highp vec2 vUv;\n"
     "layout(location = 0) out mediump vec4 fragColor;\n"
     "mediump float luma(mediump vec3 c) {\n"
     "    return dot(c, vec3(0.299, 0.587, 0.114));\n"
     "}\n"
     "void main() {\n"
-    "    mediump vec2 o = uTexelSize;\n"
+    "    highp vec2 o = uTexelSize;\n"
     "    mediump vec3 c  = texture(uTex, vUv).rgb;\n"
     "    mediump vec3 n  = texture(uTex, vUv + vec2(0.0,  o.y)).rgb;\n"
     "    mediump vec3 s  = texture(uTex, vUv + vec2(0.0, -o.y)).rgb;\n"
@@ -208,10 +213,9 @@ const char* const kFsr1FragBody =
     "    mediump float lMin = min(lc, min(min(ln, ls), min(le, lw)));\n"
     "    mediump float lMax = max(lc, max(max(ln, ls), max(le, lw)));\n"
     "    mediump float hitMin = lMin / max(4.0 * lMax, 0.0001);\n"
-    "    mediump float hitMax = (1.0 - lMax) / max(4.0 * lMin - 4.0, -0.0001);\n"
+    "    mediump float hitMax = (1.0 - lMax) / max(4.0 * (1.0 - lMin), 0.0001);\n"
     "    mediump float lobe = max(-hitMin, -hitMax);\n"
-    "    mediump float sharpScale = mix(0.0, -0.22, clamp(uSharpness, 0.0, 1.0));\n"
-    "    mediump float wRcas = clamp(lobe, -0.25, 0.0) * (sharpScale / -0.22);\n"
+    "    mediump float wRcas = clamp(lobe, -0.1875, 0.0) * clamp(uSharpness, 0.0, 1.0);\n"
     "    mediump float norm = 1.0 / (1.0 + 4.0 * wRcas);\n"
     "    mediump vec3 sharp = (baseCol + wRcas * (n + s + e + w)) * norm;\n"
     "    fragColor = vec4(clamp(sharp, min(mn, c), max(mx, c)), 1.0);\n"
@@ -253,6 +257,7 @@ bool resolve_procs(Fsr1ResolveProc resolve, Fsr1Procs* out) {
     out->bind_vao = reinterpret_cast<PFN_glBindVertexArray>(resolve("glBindVertexArray"));
     out->bind_sampler = reinterpret_cast<PFN_glBindSampler>(resolve("glBindSampler"));
     out->bind_fbo = reinterpret_cast<PFN_glBindFramebuffer>(resolve("glBindFramebuffer"));
+    out->bind_buffer = reinterpret_cast<PFN_glBindBuffer>(resolve("glBindBuffer"));
     out->get_integer_v = reinterpret_cast<PFN_glGetIntegerv>(resolve("glGetIntegerv"));
     out->get_boolean_v = reinterpret_cast<PFN_glGetBooleanv>(resolve("glGetBooleanv"));
     out->is_enabled = reinterpret_cast<PFN_glIsEnabled>(resolve("glIsEnabled"));
@@ -395,12 +400,14 @@ void fsr1_reset_state() {
     g_fsr1.config_loaded = false;
     g_fsr1.permanently_disabled = false;
     g_fsr1.epoch = 0;
+    g_fsr1.last_ctx = nullptr;
     pthread_mutex_unlock(&g_fsr1_mutex);
 }
 
 void fsr1_run_before_swap(int surface_w,
                           int surface_h,
                           uint32_t gl_epoch,
+                          void* current_ctx,
                           bool is_desktop_gl,
                           Fsr1ResolveProc resolve_proc) {
     if (!resolve_proc) return;
@@ -415,9 +422,10 @@ void fsr1_run_before_swap(int surface_w,
         return;
     }
 
-    if (g_fsr1.epoch != gl_epoch) {
+    if (g_fsr1.epoch != gl_epoch || (current_ctx && g_fsr1.last_ctx != current_ctx)) {
         drop_handles_locked();
         g_fsr1.epoch = gl_epoch;
+        g_fsr1.last_ctx = current_ctx;
     }
 
     if (!g_fsr1.procs_resolved) {
@@ -511,7 +519,7 @@ void fsr1_run_before_swap(int surface_w,
     GLboolean prev_scissor = gl.is_enabled ? gl.is_enabled(kGlScissorTest) : kGlFalse;
     GLboolean prev_stencil = gl.is_enabled ? gl.is_enabled(kGlStencilTest) : kGlFalse;
     GLboolean prev_dither = gl.is_enabled ? gl.is_enabled(kGlDither) : kGlFalse;
-    GLboolean prev_srgb = gl.is_enabled ? gl.is_enabled(kGlFramebufferSrgb) : kGlFalse;
+    GLboolean prev_srgb = (is_desktop_gl && gl.is_enabled) ? gl.is_enabled(kGlFramebufferSrgb) : kGlFalse;
 
     if (gl.bind_fbo) {
         gl.bind_fbo(kGlReadFramebuffer, 0);
@@ -521,11 +529,19 @@ void fsr1_run_before_swap(int surface_w,
     if (gl.bind_sampler) gl.bind_sampler(0, 0);
 
     if (g_fsr1.tex_w != w || g_fsr1.tex_h != h) {
+        GLint prev_unpack_pbo = 0;
+        if (gl.bind_buffer) {
+            gl.get_integer_v(kGlPixelUnpackBufferBinding, &prev_unpack_pbo);
+            if (prev_unpack_pbo != 0) gl.bind_buffer(kGlPixelUnpackBuffer, 0);
+        }
         gl.tex_param_i(kGlTexture2d, kGlTextureMinFilter, static_cast<GLint>(kGlLinear));
         gl.tex_param_i(kGlTexture2d, kGlTextureMagFilter, static_cast<GLint>(kGlLinear));
         gl.tex_param_i(kGlTexture2d, kGlTextureWrapS, static_cast<GLint>(kGlClampToEdge));
         gl.tex_param_i(kGlTexture2d, kGlTextureWrapT, static_cast<GLint>(kGlClampToEdge));
         gl.tex_image_2d(kGlTexture2d, 0, static_cast<GLint>(kGlRgba8), w, h, 0, kGlRgba, kGlUnsignedByte, nullptr);
+        if (gl.bind_buffer && prev_unpack_pbo != 0) {
+            gl.bind_buffer(kGlPixelUnpackBuffer, static_cast<GLuint>(prev_unpack_pbo));
+        }
         g_fsr1.tex_w = w;
         g_fsr1.tex_h = h;
     }
@@ -539,7 +555,7 @@ void fsr1_run_before_swap(int surface_w,
         gl.disable(kGlScissorTest);
         gl.disable(kGlStencilTest);
         gl.disable(kGlDither);
-        if (prev_srgb) gl.disable(kGlFramebufferSrgb);
+        if (is_desktop_gl && prev_srgb) gl.disable(kGlFramebufferSrgb);
     }
     if (gl.color_mask) gl.color_mask(kGlTrue, kGlTrue, kGlTrue, kGlTrue);
     if (gl.depth_mask) gl.depth_mask(kGlFalse);
@@ -572,7 +588,7 @@ void fsr1_run_before_swap(int surface_w,
     set_cap(gl, kGlScissorTest, prev_scissor);
     set_cap(gl, kGlStencilTest, prev_stencil);
     set_cap(gl, kGlDither, prev_dither);
-    set_cap(gl, kGlFramebufferSrgb, prev_srgb);
+    if (is_desktop_gl) set_cap(gl, kGlFramebufferSrgb, prev_srgb);
 
     pthread_mutex_unlock(&g_fsr1_mutex);
 }
