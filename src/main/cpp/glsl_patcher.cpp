@@ -210,6 +210,7 @@ bool maybe_patch_glsl_source(
 
     bool seen_code = false;
     bool in_block_comment = false;
+    int pp_if_depth = 0;
     bool has_float_prec = false;
     bool has_int_prec = false;
 
@@ -225,10 +226,11 @@ bool maybe_patch_glsl_source(
         size_t line_len = nl ? static_cast<size_t>(nl - (input + offset)) : (pos - offset);
         const char* line = input + line_start;
 
-        // Track multi-line block comments safely before inspecting directives/precision
+        // Track multi-line block comments safely and record the first non-comment code column
         bool starts_in_comment = in_block_comment;
         size_t ci = 0;
         bool has_non_comment_code = false;
+        size_t first_code_col = 0;
         while (ci < line_len) {
             if (in_block_comment) {
                 if (ci + 1 < line_len && line[ci] == '*' && line[ci + 1] == '/') {
@@ -243,35 +245,52 @@ bool maybe_patch_glsl_source(
                 in_block_comment = true;
                 ci += 2;
             } else {
-                if (!is_space(line[ci])) has_non_comment_code = true;
+                if (!is_space(line[ci])) {
+                    if (!has_non_comment_code) {
+                        first_code_col = ci;
+                        has_non_comment_code = true;
+                    }
+                }
                 ++ci;
             }
         }
 
-        if (!starts_in_comment && has_non_comment_code) {
-            const char* trim = line;
-            const char* tend = line + line_len;
-            while (trim < tend && is_space(*trim)) ++trim;
+        if (has_non_comment_code) {
+            const char* code = line + first_code_col;
+            size_t code_len = line_len - first_code_col;
+            bool whole_line_directive = (!starts_in_comment && first_code_col == 0);
 
-            if (!has_version && parse_version_line(line, line_len, &glsl_ver, &targets_es, &has_profile)) {
-                has_version = true;
-                ver_start = line_start;
-                ver_end = line_end;
-                if (force_core_330 && is_mali && !targets_es &&
-                    (glsl_ver == 130 || glsl_ver == 140 || glsl_ver == 150 || (glsl_ver == 330 && !has_profile))) {
-                    rewrite_version = true;
-                }
-            } else if (line_is_extension_directive(line, line_len)) {
-                if (seen_code && hoisted_count < kMaxHoistedExts) {
-                    hoisted[hoisted_count++] = {line_start, line_end - line_start};
-                    hoisted_bytes += (line_end - line_start) + 1;
+            if (*code == '#') {
+                const char* dp = code + 1;
+                const char* dend = code + code_len;
+                while (dp < dend && is_space(*dp)) ++dp;
+
+                if (match_word(dp, dend, "if") ||
+                    match_word(dp, dend, "ifdef") ||
+                    match_word(dp, dend, "ifndef")) {
+                    ++pp_if_depth;
+                } else if (match_word(dp, dend, "endif")) {
+                    if (pp_if_depth > 0) --pp_if_depth;
+                } else if (!has_version && whole_line_directive &&
+                           parse_version_line(code, code_len, &glsl_ver, &targets_es, &has_profile)) {
+                    has_version = true;
+                    ver_start = line_start;
+                    ver_end = line_end;
+                    if (force_core_330 && is_mali && !targets_es &&
+                        (glsl_ver == 150 || (glsl_ver == 330 && !has_profile))) {
+                        rewrite_version = true;
+                    }
+                } else if (whole_line_directive && pp_if_depth == 0 &&
+                           line_is_extension_directive(code, code_len)) {
+                    if (seen_code && hoisted_count < kMaxHoistedExts) {
+                        hoisted[hoisted_count++] = {line_start, line_end - line_start};
+                        hoisted_bytes += (line_end - line_start) + 1;
+                    }
                 }
             } else {
-                if (*trim != '#') {
-                    seen_code = true;
-                    if (is_fragment) {
-                        detect_precision_decl(line, line_len, &has_float_prec, &has_int_prec);
-                    }
+                seen_code = true;
+                if (is_fragment) {
+                    detect_precision_decl(code, code_len, &has_float_prec, &has_int_prec);
                 }
             }
         }

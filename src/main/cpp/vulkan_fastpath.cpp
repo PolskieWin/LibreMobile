@@ -69,6 +69,7 @@ PFN_vkGetInstanceProcAddr g_real_vkGetInstanceProcAddr = nullptr;
 PFN_vkGetDeviceProcAddr g_real_vkGetDeviceProcAddr = nullptr;
 PFN_vkEnumerateInstanceVersion g_real_vkEnumerateInstanceVersion = nullptr;
 PFN_vkCreateInstance g_real_vkCreateInstance = nullptr;
+PFN_vkDestroyInstance g_real_vkDestroyInstance = nullptr;
 PFN_vkCreateDevice g_real_vkCreateDevice = nullptr;
 PFN_vkDestroyDevice g_real_vkDestroyDevice = nullptr;
 PFN_vkGetPhysicalDeviceProperties g_real_vkGetPhysicalDeviceProperties = nullptr;
@@ -116,6 +117,11 @@ void brand_vk_device_name(char device_name[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE]) {
     }
 }
 
+bool is_branding_active() {
+    const char* lm = getenv("LIBRE_MOBILE_ACTIVE");
+    return !(lm && (strcmp(lm, "0") == 0 || strcasecmp(lm, "false") == 0));
+}
+
 void VKAPI_CALL hook_vkGetPhysicalDeviceProperties(
         VkPhysicalDevice physicalDevice,
         VkPhysicalDeviceProperties* pProperties) {
@@ -124,7 +130,7 @@ void VKAPI_CALL hook_vkGetPhysicalDeviceProperties(
     pthread_mutex_unlock(&g_vk_mutex);
     if (!fn) return;
     fn(physicalDevice, pProperties);
-    if (pProperties) {
+    if (pProperties && is_branding_active()) {
         brand_vk_device_name(pProperties->deviceName);
     }
 }
@@ -137,7 +143,7 @@ void VKAPI_CALL hook_vkGetPhysicalDeviceProperties2(
     pthread_mutex_unlock(&g_vk_mutex);
     if (!fn) return;
     fn(physicalDevice, pProperties);
-    if (pProperties) {
+    if (pProperties && is_branding_active()) {
         brand_vk_device_name(pProperties->properties.deviceName);
         trim_vk_driver_props(pProperties);
     }
@@ -151,7 +157,7 @@ void VKAPI_CALL hook_vkGetPhysicalDeviceProperties2KHR(
     pthread_mutex_unlock(&g_vk_mutex);
     if (!fn) return;
     fn(physicalDevice, pProperties);
-    if (pProperties) {
+    if (pProperties && is_branding_active()) {
         brand_vk_device_name(pProperties->properties.deviceName);
         trim_vk_driver_props(pProperties);
     }
@@ -167,6 +173,7 @@ PFN_vkDestroyInstance g_owned_destroy_instance = nullptr;
 
 struct TrackedVkInstance {
     VkInstance instance;
+    PFN_vkDestroyInstance destroy_instance;
     PFN_vkEnumeratePhysicalDevices enum_phys;
     PFN_vkGetPhysicalDeviceProperties get_phys_props;
     PFN_vkGetPhysicalDeviceProperties2 get_phys_props2;
@@ -401,6 +408,8 @@ void register_instance_procs_locked(VkInstance instance) {
     if (!slot) slot = &g_tracked_instances[0];
 
     slot->instance = instance;
+    slot->destroy_instance = reinterpret_cast<PFN_vkDestroyInstance>(
+        g_real_vkGetInstanceProcAddr(instance, "vkDestroyInstance"));
     slot->enum_phys = reinterpret_cast<PFN_vkEnumeratePhysicalDevices>(
         g_real_vkGetInstanceProcAddr(instance, "vkEnumeratePhysicalDevices"));
     slot->get_phys_props = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(
@@ -768,6 +777,31 @@ VkResult VKAPI_CALL hook_vkCreateImage(VkDevice device,
     return real_create_img(device, pCreateInfo, pAllocator, pImage);
 }
 
+void VKAPI_CALL hook_vkDestroyInstance(VkInstance instance, const VkAllocationCallbacks* pAllocator) {
+    PFN_vkDestroyInstance real_destroy = nullptr;
+    pthread_mutex_lock(&g_vk_mutex);
+    if (instance != VK_NULL_HANDLE) {
+        TrackedVkInstance* inst = find_instance_locked(instance);
+        if (inst) {
+            real_destroy = inst->destroy_instance;
+            memset(inst, 0, sizeof(*inst));
+        }
+        for (auto& dev : g_tracked_devices) {
+            if (dev.instance == instance) {
+                dev.instance = VK_NULL_HANDLE;
+            }
+        }
+    }
+    if (!real_destroy) {
+        real_destroy = g_real_vkDestroyInstance;
+    }
+    pthread_mutex_unlock(&g_vk_mutex);
+
+    if (real_destroy && real_destroy != &hook_vkDestroyInstance) {
+        real_destroy(instance, pAllocator);
+    }
+}
+
 void VKAPI_CALL hook_vkDestroyDevice(VkDevice device, const VkAllocationCallbacks* pAllocator) {
     PFN_vkDestroyDevice real_destroy = nullptr;
     pthread_mutex_lock(&g_vk_mutex);
@@ -887,9 +921,21 @@ PFN_vkVoidFunction VKAPI_CALL dispatch_device_proc(VkDevice device, const char* 
     pthread_mutex_lock(&g_vk_mutex);
     TrackedVkDevice* dev = find_device_locked(device);
     PFN_vkGetDeviceProcAddr real_gdpa = dev ? dev->real_gdpa : g_real_vkGetDeviceProcAddr;
-    if (!real_gdpa && g_vk_driver_handle) {
-        acquire_vulkan_driver_locked(nullptr);
+    if (!real_gdpa) {
+        if (!g_vk_driver_handle) {
+            acquire_vulkan_driver_locked(nullptr);
+        }
         real_gdpa = g_real_vkGetDeviceProcAddr;
+        if (!real_gdpa && g_real_vkGetInstanceProcAddr) {
+            TrackedVkInstance* inst = dev ? find_instance_locked(dev->instance) : find_instance_locked(VK_NULL_HANDLE);
+            VkInstance vk_inst = inst ? inst->instance : VK_NULL_HANDLE;
+            PFN_vkVoidFunction fn = g_real_vkGetInstanceProcAddr(vk_inst, "vkGetDeviceProcAddr");
+            if (fn && fn != reinterpret_cast<PFN_vkVoidFunction>(&dispatch_device_proc) &&
+                fn != reinterpret_cast<PFN_vkVoidFunction>(&vkGetDeviceProcAddr)) {
+                real_gdpa = reinterpret_cast<PFN_vkGetDeviceProcAddr>(fn);
+                g_real_vkGetDeviceProcAddr = real_gdpa;
+            }
+        }
     }
     pthread_mutex_unlock(&g_vk_mutex);
 
@@ -931,6 +977,14 @@ PFN_vkVoidFunction VKAPI_CALL dispatch_instance_proc(VkInstance instance, const 
         g_real_vkCreateInstance = reinterpret_cast<PFN_vkCreateInstance>(fn);
         pthread_mutex_unlock(&g_vk_mutex);
         return reinterpret_cast<PFN_vkVoidFunction>(&hook_vkCreateInstance);
+    }
+    if (strcmp(pName, "vkDestroyInstance") == 0) {
+        pthread_mutex_lock(&g_vk_mutex);
+        if (fn != reinterpret_cast<PFN_vkVoidFunction>(&hook_vkDestroyInstance)) {
+            g_real_vkDestroyInstance = reinterpret_cast<PFN_vkDestroyInstance>(fn);
+        }
+        pthread_mutex_unlock(&g_vk_mutex);
+        return reinterpret_cast<PFN_vkVoidFunction>(&hook_vkDestroyInstance);
     }
     if (strcmp(pName, "vkCreateDevice") == 0) {
         pthread_mutex_lock(&g_vk_mutex);
@@ -1030,6 +1084,7 @@ int prepare_vulkanmod_fastpath(int isAdreno, int isMali, int isXclipse, bool exp
             setenv("LIBRE_VULKANMOD_ACTIVE", "1", 1);
         }
         setenv("LIBRE_VULKANMOD_ICD_BYPASS", "1", 1);
+        invalidate_vk_bypass_cache();
         setenv("LIBRE_UNCAPPED_FPS", force_fifo ? "0" : "1", 1);
         if ((mods & MOD_FLASHBACK) && !is_truthy_env(getenv("LIBRE_FLASHBACK_VULKAN_BRIDGE"))) {
             LOGW("Flashback detected alongside VulkanMod without a Flashback-Vulkan compatibility bridge; enabling VK_IMAGE_USAGE_TRANSFER_SRC_BIT on swapchain/images");

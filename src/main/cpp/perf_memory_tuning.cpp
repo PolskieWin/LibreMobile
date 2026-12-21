@@ -183,25 +183,38 @@ void create_topology_masks_locked() {
     unsigned long max_freq = 0;
     unsigned long min_freq = ~0UL;
     unsigned int corecnt = 0;
+    unsigned int readable_cores = 0;
 
-    while (corecnt < kMaxCpus && corecnt < static_cast<unsigned int>(CPU_SETSIZE)) {
+    long conf_cpus = sysconf(_SC_NPROCESSORS_CONF);
+    if (conf_cpus <= 0) conf_cpus = sysconf(_SC_NPROCESSORS_ONLN);
+    if (conf_cpus <= 0) conf_cpus = 16;
+    unsigned int scan_limit = static_cast<unsigned int>(conf_cpus);
+    if (scan_limit > kMaxCpus) scan_limit = kMaxCpus;
+    if (scan_limit > static_cast<unsigned int>(CPU_SETSIZE)) {
+        scan_limit = static_cast<unsigned int>(CPU_SETSIZE);
+    }
+
+    for (unsigned int cpu = 0; cpu < scan_limit; ++cpu) {
         char path[128];
         snprintf(path, sizeof(path),
-                 "/sys/devices/system/cpu/cpu%u/cpufreq/cpuinfo_max_freq", corecnt);
+                 "/sys/devices/system/cpu/cpu%u/cpufreq/cpuinfo_max_freq", cpu);
         int fd = open(path, O_RDONLY);
-        if (fd == -1) break;
+        if (fd == -1) continue;
         char buf[64];
         ssize_t n = read(fd, buf, sizeof(buf) - 1);
         close(fd);
         if (n > 0) {
             buf[n] = '\0';
             unsigned long freq = strtoul(buf, nullptr, 10);
-            core_freq[corecnt] = freq;
-            if (freq > max_freq) max_freq = freq;
-            if (freq < min_freq && freq > 0) min_freq = freq;
+            if (freq > 0) {
+                core_freq[cpu] = freq;
+                if (freq > max_freq) max_freq = freq;
+                if (freq < min_freq) min_freq = freq;
+                ++readable_cores;
+            }
         }
-        ++corecnt;
     }
+    corecnt = scan_limit;
 
     CPU_ZERO(&g_perf_affinity_set);
     CPU_ZERO(&g_render_affinity_set);
@@ -210,7 +223,8 @@ void create_topology_masks_locked() {
     unsigned int render_count = 0;
     unsigned int eff_count = 0;
 
-    if (corecnt > 0 && max_freq > 0) {
+    bool has_heterogeneous = (min_freq != ~0UL && max_freq > min_freq);
+    if (readable_cores > 0 && max_freq > 0 && (has_heterogeneous || readable_cores == scan_limit)) {
         // Collect distinct sorted non-zero frequencies (descending)
         unsigned long tiers[kMaxCpus] = {};
         unsigned int tier_count = 0;
@@ -239,7 +253,6 @@ void create_topology_masks_locked() {
             tiers[j + 1] = key;
         }
 
-        bool has_heterogeneous = (min_freq != ~0UL && max_freq > min_freq);
         // On >= 4-tier SoCs (e.g. Exynos 2400 1+2+3+4, Snapdragon 8 Gen 3 1+3+2+2),
         // pin the Render thread to the top 2 tiers (Prime + Big) to avoid mid cores.
         unsigned long render_floor = (tier_count >= 4) ? tiers[1] : (min_freq + 1);
@@ -326,8 +339,7 @@ int classify_worker_thread_tier(const char* comm, uint32_t mods) {
             strcasestr(comm, "epoll") != nullptr ||
             strcasestr(comm, "e4mc") != nullptr ||
             strcasestr(comm, "quic") != nullptr ||
-            strcasestr(comm, "dialer") != nullptr ||
-            strcasestr(comm, "Server thread") != nullptr)) {
+            strcasestr(comm, "dialer") != nullptr)) {
         return LIBRE_THREAD_TIER_EFF;
     }
 
@@ -525,6 +537,7 @@ void apply_e4mc_tuning() {
 void stop_background_affinity_worker() {
     // Signal detached worker to exit cleanly without calling pthread_join()
     // inside __attribute__((destructor)) while Bionic holds g_dl_mutex.
+    pthread_once(&g_bg_cond_init_once, init_bg_cond_once);
     pthread_mutex_lock(&g_bg_worker_mutex);
     g_bg_worker_stop = true;
     __atomic_store_n(&g_bg_worker_started, false, __ATOMIC_RELEASE);

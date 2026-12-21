@@ -102,7 +102,7 @@ Compiler/linker notes (`CMakeLists.txt`):
 | --- | --- | --- |
 | **JDK** (`javac`, `jar`, `keytool`) | `build-apk.sh`, `build-aar.sh` | Targets Java 8 (`-source 8 -target 8`). Zero external Java dependencies (`android.*` and `java.*` only). |
 | **Android SDK Platform (`android.jar`)** | `build-apk.sh`, `build-aar.sh` | API 34+ recommended (`targetSdkVersion="34"` in plugin manifest). Set `ANDROID_JAR` or `ANDROID_SDK_ROOT` / `ANDROID_HOME`. |
-| **Android SDK Build-Tools** (`aapt2`, `d8`, `zipalign`, `apksigner`) | `build-apk.sh` | If `aapt2` is not on `PATH`, the script adds the highest version under `$ANDROID_SDK_ROOT/build-tools`; if `aapt2` is on `PATH`, the other tools must also be on `PATH`. `d8` uses `--min-api 24`. |
+| **Android SDK Build-Tools** (`aapt2`, `d8`, `zipalign`, `apksigner`) | `build-apk.sh` | Checks all four tools (`aapt2`, `d8`, `zipalign`, `apksigner`) and appends the highest version under `$ANDROID_SDK_ROOT/build-tools` to `PATH` if any is missing. `d8` uses `--min-api 24`. |
 | **Signing Keystore** | `build-apk.sh` | Uses `$KEYSTORE`, then `$HOME/.android/libre-plugin-debug.keystore`; falls back to an ephemeral RSA-2048 `debug.keystore` (`androiddebugkey` / `android`). |
 | **POSIX / GNU CLI tools** | All scripts & CI | `bash`, `zip`, `unzip`, `find`, `sed`, `sort`, `head`, `tail`, `nproc`, `sha256sum`. |
 | **GitHub CLI (`gh`)** | Optional | Release verification (`gh attestation verify`). |
@@ -133,15 +133,18 @@ Compiler/linker notes (`CMakeLists.txt`):
 
 1. **Backends are external:** `LibreMobile` outputs only `libremobile.so` (plus AAR/SDK/APK wrappers). Hosts must ship Mesa (`libEGL_mesa.so`, `libgallium_dri.so` with Zink+Kopper, `libdrm.so`, Turnip) and/or MobileGlues (`libmobileglues.so`), or rely on a Vulkan ICD / `libvulkan.so`.
 2. **JNI & host-repo divergence:** `libremobile.h` / `libremobile.cpp` export 15 JNI symbols for `git.artdeell.mojo.game.renderer.impl.LibreMobileRenderSpec`, while `org.libre.mobile.sdk.LibreMobileSdk` declares **no** `native` methods. In `libre-launcher`, `app_libre/src/main/jni/libremobile/` builds a separate 3-file copy into `libmojort.so` and `LibreMobileRenderSpec.java` loads `"mojort"` and declares only 5 of those 15 native methods (`nativeIsFlagshipAdreno`, `nativeSetupSnapdragon`, `nativeSetupMobile`, `nativeSetCapabilityMask`, `nativeGetActiveCapabilities`).
-3. **`compat/list.txt` (`RULE_V1`) is not parsed in C++:** `mod_inspector.cpp` only scans `.jar` manifests (`fabric.mod.json`, `quilt.mod.json`, `META-INF/neoforge.mods.toml`, `META-INF/mods.toml`) and filename stems for hardcoded `MOD_*` flags. Host launchers must parse `compat/list.txt` and pass `LIBREMOBILE_CAP_MASK` / `LibreMobile_SetCapabilityMask()`.
+3. **`compat/list.txt` (`RULE_V1`) is not parsed in C++:** `mod_inspector.cpp` scans `.jar` manifests (`fabric.mod.json`, `quilt.mod.json`, all `[[mods]]` blocks in `META-INF/neoforge.mods.toml` / `META-INF/mods.toml`) and filename stems for hardcoded `MOD_*` flags (including `embeddium`, `oculus`, `replaymod`, and `moreculling`). Host launchers must parse `compat/list.txt` and pass `LIBREMOBILE_CAP_MASK` / `LibreMobile_SetCapabilityMask()`.
 4. **Launcher-only env hints in `compat/list.txt`:** `LIBRE_ENABLE_RECORDING_SHIM=1` and `LIBRE_DESKTOP_AWT_STUB=1` are not read in `src/main/cpp/`.
 5. **Unused capability flag:** `CAP_IGNORE_UNSUPPORTED_DSA` (`1ULL << 5`) is defined in `libremobile_caps.h` and parsed in `LibreMobileSdk.java`, but never checked in `src/main/cpp/`.
-6. **Fixed in `d595889` and this review:**
-   - `sodium_gl_bridge.cpp`: `configure_sodium_gl_backend()` now honors `FORCE_VSYNC` with `overwrite=0` instead of clobbering it before `apply_gpu_profile()`; `refresh_egl_handles()` now resets `g_allow_*` quirk flags, cached extension state, and `eglSwapBuffers`/`eglSwapInterval` on backend switch; added atomic accesses for `g_is_mali_gpu`, `g_libre_mobile_active`, `g_current_egl_handle`, and `eglSwap*` pointers.
-   - `vulkan_fastpath.cpp`: accepted `VK_INCOMPLETE` in `hook_vkCreateDevice()` (>256 device exts), `select_low_latency_present_mode()`, and `libre_vulkan_init_and_attach_window()`.
-   - `perf_memory_tuning.cpp`: guarded `mallopt` symbol lookup with `pthread_once`.
-   - `scripts/build-sdk-zip.sh`: synced `manifest/plugin_metadata.xml` `pojavEnv` with `src/main/AndroidManifest.xml` (added `MESA_GLSL_CACHE_MAX_SIZE=512M` and `LIBRE_MOD_COMPAT_*`).
-   - `LibreMobileSdk.java`: added missing defaults (`MESA_SHADER_CACHE_MAX_SIZE`, `MESA_SHADER_CACHE_DISABLE`, `FORCE_VSYNC`, `LIBRE_UNCAPPED_FPS`, `MESA_VK_WSI_PRESENT_MODE`).
+6. **Fixed across `d595889`, `bdc164f`, and this review:**
+   - `sodium_gl_bridge.cpp`: honors `FORCE_VSYNC` (`overwrite=0`); resets `g_allow_*` quirk flags, ext cache, and EGL/GL proc pointers atomically on backend switch; invalidates `g_vk_bypass_cached` via `invalidate_vk_bypass_cache()`; removes lookup-time `CAP_*` freeze in `libre_eglGetProcAddress()`; stops injecting `GL_MAP_FLUSH_EXPLICIT_BIT` on coherent strip; unsets `MESA_NO_ERROR`/`LIBGL_NOERROR` when `CAP_FBO_BLIT_MULTISAMPLE_FALLBACK` is active; hooks `glBindFramebufferEXT` and guards TBDR discard on Vulkan bypass; uses `thread_local` branding buffers and re-probes `get_backend_caps()` on `eglMakeCurrent`.
+   - `vulkan_fastpath.cpp`: accepts `VK_INCOMPLETE` in present-mode/device-extension/GPU queries; fixes inverted `dispatch_device_proc` recovery condition; gates Vulkan branding/driverInfo trim on `LIBRE_MOBILE_ACTIVE`; hooks `vkDestroyInstance` to clean tracked instances/devices; invalidates bypass cache on mode switch.
+   - `perf_memory_tuning.cpp`: guards `mallopt` lookup with `pthread_once` and `stop_background_affinity_worker()` condvar init with `pthread_once`; scans all CPU indices via `_SC_NPROCESSORS_CONF` without stopping on offline cores; stops pinning Minecraft `"Server thread"` to LITTLE cores under `MOD_E4MC`.
+   - `glsl_patcher.cpp`: tracks `#if`/`#ifdef`/`#ifndef`/`#endif` depth so conditional `#extension` lines are never hoisted; handles inline/closing block comments via `first_code_col`; stops rewriting legacy `#version 130/140` to `#version 330 core`.
+   - `mod_inspector.cpp`: adds `embeddium`, `oculus`, `replaymod`, and `moreculling`; scans all `[[mods]]` blocks in TOML; resets state if the mods dir disappears; invalidates bypass cache on rescan.
+   - `libremobile.cpp`: enforces word boundaries for pure-alpha SoC codenames (fixes `"sun"` matching `"sunfish"` / `"sunxi"`); invalidates bypass cache on mode updates.
+   - `scripts/build-apk.sh`: checks all four Build-Tools (`aapt2`, `d8`, `zipalign`, `apksigner`) before appending `$ANDROID_SDK_ROOT/build-tools`.
+   - `scripts/build-sdk-zip.sh` & `LibreMobileSdk.java`: synced `plugin_metadata.xml` `pojavEnv` and default env vars with `src/main/AndroidManifest.xml`.
 7. **Hardcoded Termux fallback:** `scripts/build-apk.sh` and `scripts/build-aar.sh` default `ANDROID_JAR` to `/data/data/com.termux/files/home/.android-sdk/android.jar` before falling back to `$ANDROID_SDK_ROOT/platforms`.
 8. **Single ABI only:** Builds and packages `arm64-v8a` only (no `armeabi-v7a`, `x86`, `x86_64`).
 9. **No Gradle build, CMake `install()`, or automated tests:** CI checks ELF dynamic libs, 16 KB `LOAD` alignment, exported symbols (131 `LIBRE_EXPORT` symbols across 5 `.cpp` files), and archive contents.
@@ -197,7 +200,10 @@ Everything a launcher developer must add or check before launching Minecraft wit
 
 ### E. Runtime Verification Checks
 - [ ] Check `adb logcat -s LibreMobile` for `Activating LibreMobile Engine v4.30`, scanned mods mask, backend selection (`Zink over Vulkan ...`, `MobileGlues`, or `native Vulkan fast-path`), and zero `ERROR:` conflict / missing-EGL messages.
-- [ ] Confirm Minecraft **F3** shows `LibreMobile-4.30 (...)` with a leading numeric GL version in GL mode, or `LibreMobile-4.30 | <GPU>` in Vulkan mode.
+- [ ] Confirm Minecraft **F3** shows:
+  - **GL mode:** `GL_RENDERER` = `LibreMobile-4.30 (<backend>)` and `GL_VERSION` = `<ver> LibreMobile-4.30 (<raw>)` (leading numeric version preserved).
+  - **Vulkan mode:** `deviceName` = `LibreMobile-4.30 | <GPU>`.
+  - **Branding off (`LIBRE_MOBILE_ACTIVE=0`):** disables both GL and Vulkan branding.
 - [ ] Confirm shader cache files appear in `$MESA_SHADER_CACHE_DIR` (`mesa_shader_cache_sf` / `mesa_shader_cache_db`).
 - [ ] Confirm `FORCE_VSYNC=1` logs `present=fifo` (no forced `mailbox` override).
 

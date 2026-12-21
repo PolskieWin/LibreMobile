@@ -112,7 +112,6 @@ constexpr unsigned int kGlMaxArrayTextureLayers = 0x88FF;
 
 constexpr unsigned int kGlMapReadBit = 0x0001;
 constexpr unsigned int kGlMapWriteBit = 0x0002;
-constexpr unsigned int kGlMapFlushExplicitBit = 0x0010;
 constexpr unsigned int kGlMapPersistentBit = 0x0040;
 constexpr unsigned int kGlMapCoherentBit = 0x0080;
 
@@ -214,10 +213,9 @@ using PFNEGLDESTROYIMAGEPROC = EGLBoolean (*)(EGLDisplay, void*);
 pthread_once_t g_gl_init_once = PTHREAD_ONCE_INIT;
 pthread_mutex_t g_ext_mutex = PTHREAD_MUTEX_INITIALIZER;
 pthread_mutex_t g_proc_mutex = PTHREAD_MUTEX_INITIALIZER;
-pthread_mutex_t g_brand_mutex = PTHREAD_MUTEX_INITIALIZER;
 pthread_mutex_t g_gl_state_mutex = PTHREAD_MUTEX_INITIALIZER;
-char g_branded_renderer[512] = {0};
-char g_branded_version[512] = {0};
+thread_local char t_branded_renderer[512] = {0};
+thread_local char t_branded_version[512] = {0};
 
 bool g_libre_mobile_active = true;
 void* g_current_egl_handle = nullptr;
@@ -537,12 +535,14 @@ void* try_open_egl_in_search_dirs(const char* soname) {
 
 void* resolve_real_gl_sym(const char* name) {
     if (!name) return nullptr;
-    if (g_real_eglGetProcAddress) {
-        void* p = reinterpret_cast<void*>(g_real_eglGetProcAddress(name));
+    auto real_egpa = __atomic_load_n(&g_real_eglGetProcAddress, __ATOMIC_ACQUIRE);
+    if (real_egpa) {
+        void* p = reinterpret_cast<void*>(real_egpa(name));
         if (p) return p;
     }
-    if (g_current_egl_handle && !handle_belongs_to_self(g_current_egl_handle)) {
-        void* p = dlsym(g_current_egl_handle, name);
+    void* cur_egl = __atomic_load_n(&g_current_egl_handle, __ATOMIC_ACQUIRE);
+    if (cur_egl && !handle_belongs_to_self(cur_egl)) {
+        void* p = dlsym(cur_egl, name);
         if (p) return p;
     }
     void* handles[5] = {
@@ -623,8 +623,8 @@ void refresh_egl_handles() {
         __atomic_store_n(&g_real_glBlitFramebuffer, nullptr, __ATOMIC_RELEASE);
         __atomic_store_n(&g_real_glLineWidth, nullptr, __ATOMIC_RELEASE);
         __atomic_store_n(&g_real_glPolygonOffset, nullptr, __ATOMIC_RELEASE);
-        g_real_glShaderSource = nullptr;
-        g_real_glGetShaderiv = nullptr;
+        __atomic_store_n(&g_real_glShaderSource, nullptr, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_real_glGetShaderiv, nullptr, __ATOMIC_RELEASE);
         __atomic_store_n(&g_real_glInvalidateFramebuffer, nullptr, __ATOMIC_RELEASE);
         __atomic_store_n(&g_real_glGetIntegerv, nullptr, __ATOMIC_RELEASE);
         __atomic_store_n(&g_real_glEnable, nullptr, __ATOMIC_RELEASE);
@@ -641,25 +641,29 @@ void refresh_egl_handles() {
         __atomic_store_n(&g_backend_is_desktop_gl, false, __ATOMIC_RELEASE);
         __atomic_add_fetch(&g_gl_state_epoch, 1u, __ATOMIC_RELEASE);
 
+        __atomic_store_n(&g_real_eglGetProcAddress, nullptr, __ATOMIC_RELEASE);
         auto egpa = reinterpret_cast<PFNEGLGETPROCADDRESSPROC>(dlsym(handle, "eglGetProcAddress"));
         if (egpa && egpa != reinterpret_cast<PFNEGLGETPROCADDRESSPROC>(&eglGetProcAddress) &&
             egpa != reinterpret_cast<PFNEGLGETPROCADDRESSPROC>(&libre_eglGetProcAddress)) {
-            g_real_eglGetProcAddress = egpa;
+            __atomic_store_n(&g_real_eglGetProcAddress, egpa, __ATOMIC_RELEASE);
         }
+        __atomic_store_n(&g_real_glGetString, nullptr, __ATOMIC_RELEASE);
         auto glgs = reinterpret_cast<PFNGLGETSTRINGPROC>(dlsym(handle, "glGetString"));
         if (glgs && glgs != reinterpret_cast<PFNGLGETSTRINGPROC>(&glGetString) &&
             glgs != reinterpret_cast<PFNGLGETSTRINGPROC>(&libre_glGetString)) {
-            g_real_glGetString = glgs;
+            __atomic_store_n(&g_real_glGetString, glgs, __ATOMIC_RELEASE);
         }
+        __atomic_store_n(&g_real_glGetStringi, nullptr, __ATOMIC_RELEASE);
         auto glgsi = reinterpret_cast<PFNGLGETSTRINGIPROC>(dlsym(handle, "glGetStringi"));
         if (glgsi && glgsi != reinterpret_cast<PFNGLGETSTRINGIPROC>(&glGetStringi) &&
             glgsi != reinterpret_cast<PFNGLGETSTRINGIPROC>(&libre_glGetStringi)) {
-            g_real_glGetStringi = glgsi;
+            __atomic_store_n(&g_real_glGetStringi, glgsi, __ATOMIC_RELEASE);
         }
+        __atomic_store_n(&g_real_glGetIntegerv, nullptr, __ATOMIC_RELEASE);
         auto glgi = reinterpret_cast<PFNGLGETINTEGERVPROC>(dlsym(handle, "glGetIntegerv"));
         if (glgi && glgi != reinterpret_cast<PFNGLGETINTEGERVPROC>(&glGetIntegerv) &&
             glgi != reinterpret_cast<PFNGLGETINTEGERVPROC>(&libre_glGetIntegerv)) {
-            g_real_glGetIntegerv = glgi;
+            __atomic_store_n(&g_real_glGetIntegerv, glgi, __ATOMIC_RELEASE);
         }
         __atomic_store_n(&g_real_eglSwapBuffers, nullptr, __ATOMIC_RELEASE);
         auto eglsb = reinterpret_cast<PFNEGLSWAPBUFFERSPROC>(dlsym(handle, "eglSwapBuffers"));
@@ -698,139 +702,145 @@ void init_gl_pointers_internal() {
     start_shader_cache_prewarm();
     refresh_egl_handles();
 
-    if (!g_real_eglGetProcAddress) {
+    if (!__atomic_load_n(&g_real_eglGetProcAddress, __ATOMIC_ACQUIRE)) {
         auto next_egpa = reinterpret_cast<PFNEGLGETPROCADDRESSPROC>(dlsym(RTLD_NEXT, "eglGetProcAddress"));
         if (next_egpa && next_egpa != reinterpret_cast<PFNEGLGETPROCADDRESSPROC>(&eglGetProcAddress) &&
             next_egpa != reinterpret_cast<PFNEGLGETPROCADDRESSPROC>(&libre_eglGetProcAddress)) {
-            g_real_eglGetProcAddress = next_egpa;
+            __atomic_store_n(&g_real_eglGetProcAddress, next_egpa, __ATOMIC_RELEASE);
         }
     }
-    if (!g_real_eglGetProcAddress) {
+    if (!__atomic_load_n(&g_real_eglGetProcAddress, __ATOMIC_ACQUIRE)) {
         void* libegl = dlopen("libEGL.so", RTLD_GLOBAL | RTLD_LAZY);
         if (libegl && !handle_belongs_to_self(libegl)) {
             auto libegl_egpa = reinterpret_cast<PFNEGLGETPROCADDRESSPROC>(dlsym(libegl, "eglGetProcAddress"));
             if (libegl_egpa && libegl_egpa != reinterpret_cast<PFNEGLGETPROCADDRESSPROC>(&eglGetProcAddress) &&
                 libegl_egpa != reinterpret_cast<PFNEGLGETPROCADDRESSPROC>(&libre_eglGetProcAddress)) {
-                g_real_eglGetProcAddress = libegl_egpa;
+                __atomic_store_n(&g_real_eglGetProcAddress, libegl_egpa, __ATOMIC_RELEASE);
             }
-            if (!g_real_glGetString) {
+            if (!__atomic_load_n(&g_real_glGetString, __ATOMIC_ACQUIRE)) {
                 auto libegl_glgs = reinterpret_cast<PFNGLGETSTRINGPROC>(dlsym(libegl, "glGetString"));
                 if (libegl_glgs && libegl_glgs != reinterpret_cast<PFNGLGETSTRINGPROC>(&glGetString) &&
                     libegl_glgs != reinterpret_cast<PFNGLGETSTRINGPROC>(&libre_glGetString)) {
-                    g_real_glGetString = libegl_glgs;
+                    __atomic_store_n(&g_real_glGetString, libegl_glgs, __ATOMIC_RELEASE);
                 }
             }
-            if (!g_real_eglSwapBuffers) {
+            if (!__atomic_load_n(&g_real_eglSwapBuffers, __ATOMIC_ACQUIRE)) {
                 auto fn = reinterpret_cast<PFNEGLSWAPBUFFERSPROC>(dlsym(libegl, "eglSwapBuffers"));
                 if (fn && fn != reinterpret_cast<PFNEGLSWAPBUFFERSPROC>(&eglSwapBuffers)) {
-                    g_real_eglSwapBuffers = fn;
+                    __atomic_store_n(&g_real_eglSwapBuffers, fn, __ATOMIC_RELEASE);
                 }
             }
-            if (!g_real_eglSwapInterval) {
+            if (!__atomic_load_n(&g_real_eglSwapInterval, __ATOMIC_ACQUIRE)) {
                 auto fn = reinterpret_cast<PFNEGLSWAPINTERVALPROC>(dlsym(libegl, "eglSwapInterval"));
                 if (fn && fn != reinterpret_cast<PFNEGLSWAPINTERVALPROC>(&eglSwapInterval)) {
-                    g_real_eglSwapInterval = fn;
+                    __atomic_store_n(&g_real_eglSwapInterval, fn, __ATOMIC_RELEASE);
                 }
             }
         }
     }
-    if (!g_real_glGetString && g_real_eglGetProcAddress) {
-        auto fn = reinterpret_cast<PFNGLGETSTRINGPROC>(g_real_eglGetProcAddress("glGetString"));
+    PFNEGLGETPROCADDRESSPROC init_egpa = __atomic_load_n(&g_real_eglGetProcAddress, __ATOMIC_ACQUIRE);
+    if (!__atomic_load_n(&g_real_glGetString, __ATOMIC_ACQUIRE) && init_egpa) {
+        auto fn = reinterpret_cast<PFNGLGETSTRINGPROC>(init_egpa("glGetString"));
         if (fn && fn != reinterpret_cast<PFNGLGETSTRINGPROC>(&glGetString) &&
             fn != reinterpret_cast<PFNGLGETSTRINGPROC>(&libre_glGetString)) {
-            g_real_glGetString = fn;
+            __atomic_store_n(&g_real_glGetString, fn, __ATOMIC_RELEASE);
         }
     }
-    if (!g_real_glGetString) {
+    if (!__atomic_load_n(&g_real_glGetString, __ATOMIC_ACQUIRE)) {
         auto fn = reinterpret_cast<PFNGLGETSTRINGPROC>(dlsym(RTLD_NEXT, "glGetString"));
         if (fn && fn != reinterpret_cast<PFNGLGETSTRINGPROC>(&glGetString) &&
             fn != reinterpret_cast<PFNGLGETSTRINGPROC>(&libre_glGetString)) {
-            g_real_glGetString = fn;
+            __atomic_store_n(&g_real_glGetString, fn, __ATOMIC_RELEASE);
         }
     }
-    if (!g_real_glGetStringi && g_real_eglGetProcAddress) {
-        auto fn = reinterpret_cast<PFNGLGETSTRINGIPROC>(g_real_eglGetProcAddress("glGetStringi"));
+    if (!__atomic_load_n(&g_real_glGetStringi, __ATOMIC_ACQUIRE) && init_egpa) {
+        auto fn = reinterpret_cast<PFNGLGETSTRINGIPROC>(init_egpa("glGetStringi"));
         if (fn && fn != reinterpret_cast<PFNGLGETSTRINGIPROC>(&glGetStringi) &&
             fn != reinterpret_cast<PFNGLGETSTRINGIPROC>(&libre_glGetStringi)) {
-            g_real_glGetStringi = fn;
+            __atomic_store_n(&g_real_glGetStringi, fn, __ATOMIC_RELEASE);
         }
     }
-    if (!g_real_glGetStringi) {
+    if (!__atomic_load_n(&g_real_glGetStringi, __ATOMIC_ACQUIRE)) {
         auto fn = reinterpret_cast<PFNGLGETSTRINGIPROC>(dlsym(RTLD_NEXT, "glGetStringi"));
         if (fn && fn != reinterpret_cast<PFNGLGETSTRINGIPROC>(&glGetStringi) &&
             fn != reinterpret_cast<PFNGLGETSTRINGIPROC>(&libre_glGetStringi)) {
-            g_real_glGetStringi = fn;
+            __atomic_store_n(&g_real_glGetStringi, fn, __ATOMIC_RELEASE);
         }
     }
-    if (!g_real_glGetIntegerv && g_real_eglGetProcAddress) {
-        auto fn = reinterpret_cast<PFNGLGETINTEGERVPROC>(g_real_eglGetProcAddress("glGetIntegerv"));
+    if (!__atomic_load_n(&g_real_glGetIntegerv, __ATOMIC_ACQUIRE) && init_egpa) {
+        auto fn = reinterpret_cast<PFNGLGETINTEGERVPROC>(init_egpa("glGetIntegerv"));
         if (fn && fn != reinterpret_cast<PFNGLGETINTEGERVPROC>(&glGetIntegerv) &&
             fn != reinterpret_cast<PFNGLGETINTEGERVPROC>(&libre_glGetIntegerv)) {
-            g_real_glGetIntegerv = fn;
+            __atomic_store_n(&g_real_glGetIntegerv, fn, __ATOMIC_RELEASE);
         }
     }
-    if (!g_real_glGetIntegerv) {
+    if (!__atomic_load_n(&g_real_glGetIntegerv, __ATOMIC_ACQUIRE)) {
         auto fn = reinterpret_cast<PFNGLGETINTEGERVPROC>(dlsym(RTLD_NEXT, "glGetIntegerv"));
         if (fn && fn != reinterpret_cast<PFNGLGETINTEGERVPROC>(&glGetIntegerv) &&
             fn != reinterpret_cast<PFNGLGETINTEGERVPROC>(&libre_glGetIntegerv)) {
-            g_real_glGetIntegerv = fn;
+            __atomic_store_n(&g_real_glGetIntegerv, fn, __ATOMIC_RELEASE);
         }
     }
 }
 
 void ensure_real_gl_funcs() {
     if (is_vulkanmod_bypass_active()) return;
-    if (g_real_glGetString && g_real_glGetStringi && g_real_glGetIntegerv) return;
+    if (__atomic_load_n(&g_real_glGetString, __ATOMIC_ACQUIRE) &&
+        __atomic_load_n(&g_real_glGetStringi, __ATOMIC_ACQUIRE) &&
+        __atomic_load_n(&g_real_glGetIntegerv, __ATOMIC_ACQUIRE)) {
+        return;
+    }
 
     void* handles[4] = {
-        g_current_egl_handle,
+        __atomic_load_n(&g_current_egl_handle, __ATOMIC_ACQUIRE),
         dlopen("libGL.so", RTLD_NOLOAD),
         dlopen("libGL.so.1", RTLD_NOLOAD),
         dlopen("libGLESv2.so", RTLD_NOLOAD)
     };
     for (void* h : handles) {
         if (!h || handle_belongs_to_self(h)) continue;
-        if (!g_real_glGetString) {
+        if (!__atomic_load_n(&g_real_glGetString, __ATOMIC_ACQUIRE)) {
             auto fn = reinterpret_cast<PFNGLGETSTRINGPROC>(dlsym(h, "glGetString"));
             if (fn && fn != reinterpret_cast<PFNGLGETSTRINGPROC>(&glGetString) &&
                 fn != reinterpret_cast<PFNGLGETSTRINGPROC>(&libre_glGetString)) {
-                g_real_glGetString = fn;
+                __atomic_store_n(&g_real_glGetString, fn, __ATOMIC_RELEASE);
             }
         }
-        if (!g_real_glGetStringi) {
+        if (!__atomic_load_n(&g_real_glGetStringi, __ATOMIC_ACQUIRE)) {
             auto fn = reinterpret_cast<PFNGLGETSTRINGIPROC>(dlsym(h, "glGetStringi"));
             if (fn && fn != reinterpret_cast<PFNGLGETSTRINGIPROC>(&glGetStringi) &&
                 fn != reinterpret_cast<PFNGLGETSTRINGIPROC>(&libre_glGetStringi)) {
-                g_real_glGetStringi = fn;
+                __atomic_store_n(&g_real_glGetStringi, fn, __ATOMIC_RELEASE);
             }
         }
-        if (!g_real_glGetIntegerv) {
+        if (!__atomic_load_n(&g_real_glGetIntegerv, __ATOMIC_ACQUIRE)) {
             auto fn = reinterpret_cast<PFNGLGETINTEGERVPROC>(dlsym(h, "glGetIntegerv"));
             if (fn && fn != reinterpret_cast<PFNGLGETINTEGERVPROC>(&glGetIntegerv) &&
                 fn != reinterpret_cast<PFNGLGETINTEGERVPROC>(&libre_glGetIntegerv)) {
-                g_real_glGetIntegerv = fn;
+                __atomic_store_n(&g_real_glGetIntegerv, fn, __ATOMIC_RELEASE);
             }
         }
     }
-    if (!g_real_glGetString && g_real_eglGetProcAddress) {
-        auto fn = reinterpret_cast<PFNGLGETSTRINGPROC>(g_real_eglGetProcAddress("glGetString"));
+    PFNEGLGETPROCADDRESSPROC egpa = __atomic_load_n(&g_real_eglGetProcAddress, __ATOMIC_ACQUIRE);
+    if (!__atomic_load_n(&g_real_glGetString, __ATOMIC_ACQUIRE) && egpa) {
+        auto fn = reinterpret_cast<PFNGLGETSTRINGPROC>(egpa("glGetString"));
         if (fn && fn != reinterpret_cast<PFNGLGETSTRINGPROC>(&glGetString) &&
             fn != reinterpret_cast<PFNGLGETSTRINGPROC>(&libre_glGetString)) {
-            g_real_glGetString = fn;
+            __atomic_store_n(&g_real_glGetString, fn, __ATOMIC_RELEASE);
         }
     }
-    if (!g_real_glGetStringi && g_real_eglGetProcAddress) {
-        auto fn = reinterpret_cast<PFNGLGETSTRINGIPROC>(g_real_eglGetProcAddress("glGetStringi"));
+    if (!__atomic_load_n(&g_real_glGetStringi, __ATOMIC_ACQUIRE) && egpa) {
+        auto fn = reinterpret_cast<PFNGLGETSTRINGIPROC>(egpa("glGetStringi"));
         if (fn && fn != reinterpret_cast<PFNGLGETSTRINGIPROC>(&glGetStringi) &&
             fn != reinterpret_cast<PFNGLGETSTRINGIPROC>(&libre_glGetStringi)) {
-            g_real_glGetStringi = fn;
+            __atomic_store_n(&g_real_glGetStringi, fn, __ATOMIC_RELEASE);
         }
     }
-    if (!g_real_glGetIntegerv && g_real_eglGetProcAddress) {
-        auto fn = reinterpret_cast<PFNGLGETINTEGERVPROC>(g_real_eglGetProcAddress("glGetIntegerv"));
+    if (!__atomic_load_n(&g_real_glGetIntegerv, __ATOMIC_ACQUIRE) && egpa) {
+        auto fn = reinterpret_cast<PFNGLGETINTEGERVPROC>(egpa("glGetIntegerv"));
         if (fn && fn != reinterpret_cast<PFNGLGETINTEGERVPROC>(&glGetIntegerv) &&
             fn != reinterpret_cast<PFNGLGETINTEGERVPROC>(&libre_glGetIntegerv)) {
-            g_real_glGetIntegerv = fn;
+            __atomic_store_n(&g_real_glGetIntegerv, fn, __ATOMIC_RELEASE);
         }
     }
 }
@@ -904,15 +914,17 @@ void resolve_sodium_gl_procs_locked() {
     if (!g_real_glPolygonOffset) {
         g_real_glPolygonOffset = reinterpret_cast<PFNGLPOLYGONOFFSETPROC>(resolve_real_gl_sym("glPolygonOffset"));
     }
-    if (!g_real_glShaderSource) {
+    if (!__atomic_load_n(&g_real_glShaderSource, __ATOMIC_ACQUIRE)) {
         auto fn = reinterpret_cast<PFNGLSHADERSOURCEPROC>(resolve_real_gl_sym("glShaderSource"));
         if (fn && fn != reinterpret_cast<PFNGLSHADERSOURCEPROC>(&glShaderSource) &&
             fn != reinterpret_cast<PFNGLSHADERSOURCEPROC>(&libre_glShaderSource)) {
-            g_real_glShaderSource = fn;
+            __atomic_store_n(&g_real_glShaderSource, fn, __ATOMIC_RELEASE);
         }
     }
-    if (!g_real_glGetShaderiv) {
-        g_real_glGetShaderiv = reinterpret_cast<PFNGLGETSHADERIVPROC>(resolve_real_gl_sym("glGetShaderiv"));
+    if (!__atomic_load_n(&g_real_glGetShaderiv, __ATOMIC_ACQUIRE)) {
+        __atomic_store_n(&g_real_glGetShaderiv,
+                         reinterpret_cast<PFNGLGETSHADERIVPROC>(resolve_real_gl_sym("glGetShaderiv")),
+                         __ATOMIC_RELEASE);
     }
     if (!g_real_glInvalidateFramebuffer) {
         __atomic_store_n(&g_real_glInvalidateFramebuffer,
@@ -934,9 +946,11 @@ void resolve_sodium_gl_procs_locked() {
         }
     }
 
-    if (!g_quirks_probed && (g_real_glGetString || g_real_eglGetProcAddress)) {
-        const char* vendor = g_real_glGetString ? reinterpret_cast<const char*>(g_real_glGetString(kGlVendor)) : nullptr;
-        const char* renderer = g_real_glGetString ? reinterpret_cast<const char*>(g_real_glGetString(kGlRenderer)) : nullptr;
+    if (!g_quirks_probed && (__atomic_load_n(&g_real_glGetString, __ATOMIC_ACQUIRE) ||
+                             __atomic_load_n(&g_real_eglGetProcAddress, __ATOMIC_ACQUIRE))) {
+        auto glgs = __atomic_load_n(&g_real_glGetString, __ATOMIC_ACQUIRE);
+        const char* vendor = glgs ? reinterpret_cast<const char*>(glgs(kGlVendor)) : nullptr;
+        const char* renderer = glgs ? reinterpret_cast<const char*>(glgs(kGlRenderer)) : nullptr;
         if ((vendor && vendor[0] != '\0') || (renderer && renderer[0] != '\0')) {
             g_quirks_probed = true;
         }
@@ -1081,17 +1095,11 @@ void* guarded_glMapBufferRange(GLenum target, ptrdiff_t offset, ptrdiff_t length
     if (__atomic_load_n(&g_quirk_strip_coherent_fallback, __ATOMIC_ACQUIRE) &&
         (safe_access & kGlMapCoherentBit) != 0) {
         safe_access &= ~kGlMapCoherentBit;
-        if ((safe_access & kGlMapWriteBit) != 0) {
-            safe_access |= kGlMapFlushExplicitBit;
-        }
     }
 
     void* mapped = fn(target, offset, length, safe_access);
     if (!mapped && (safe_access & kGlMapCoherentBit) != 0) {
         GLbitfield fallback_access = safe_access & ~kGlMapCoherentBit;
-        if ((fallback_access & kGlMapWriteBit) != 0) {
-            fallback_access |= kGlMapFlushExplicitBit;
-        }
         LOGW("glMapBufferRange returned NULL for coherent flags=0x%x; retrying without coherent bit", safe_access);
         mapped = fn(target, offset, length, fallback_access);
     }
@@ -1124,6 +1132,7 @@ void guarded_glFinish(void) {
 }
 
 void tbdr_invalidate_default_depth_stencil() {
+    if (is_vulkanmod_bypass_active()) return;
     bool is_tbdr = (__atomic_load_n(&g_is_mali_gpu, __ATOMIC_ACQUIRE) ||
                     __atomic_load_n(&g_is_adreno_gpu, __ATOMIC_ACQUIRE)) &&
                    !__atomic_load_n(&g_is_xclipse_gpu, __ATOMIC_ACQUIRE);
@@ -1350,19 +1359,22 @@ void query_real_ext_flags(bool is_gles,
     };
 
     GLint num_exts = 0;
-    if (g_real_glGetIntegerv && g_real_glGetStringi) {
-        g_real_glGetIntegerv(kGlNumExtensions, &num_exts);
+    auto glgi = __atomic_load_n(&g_real_glGetIntegerv, __ATOMIC_ACQUIRE);
+    auto glgsi = __atomic_load_n(&g_real_glGetStringi, __ATOMIC_ACQUIRE);
+    auto glgs = __atomic_load_n(&g_real_glGetString, __ATOMIC_ACQUIRE);
+    if (glgi && glgsi) {
+        glgi(kGlNumExtensions, &num_exts);
         if (num_exts > 0) {
             for (GLint i = 0; i < num_exts; ++i) {
-                const char* ext = reinterpret_cast<const char*>(g_real_glGetStringi(kGlExtensions, i));
+                const char* ext = reinterpret_cast<const char*>(glgsi(kGlExtensions, i));
                 check_ext(ext);
             }
             return;
         }
     }
 
-    if (is_gles && num_exts <= 0 && g_real_glGetString) {
-        const char* ext_str = reinterpret_cast<const char*>(g_real_glGetString(kGlExtensions));
+    if (is_gles && num_exts <= 0 && glgs) {
+        const char* ext_str = reinterpret_cast<const char*>(glgs(kGlExtensions));
         if (ext_str && ext_str[0] != '\0') {
             if (has_extension_token(ext_str, "GL_KHR_debug")) *has_khr_debug = true;
             if (has_extension_token(ext_str, "GL_EXT_sRGB_write_control") ||
@@ -1399,17 +1411,15 @@ GlBackendCaps get_backend_caps() {
         16384, 2048, 16384, 256
     };
 
-    const char* ver = g_real_glGetString
-        ? reinterpret_cast<const char*>(g_real_glGetString(kGlVersion))
-        : nullptr;
+    auto glgs = __atomic_load_n(&g_real_glGetString, __ATOMIC_ACQUIRE);
+    auto glgi = __atomic_load_n(&g_real_glGetIntegerv, __ATOMIC_ACQUIRE);
+    const char* ver = glgs ? reinterpret_cast<const char*>(glgs(kGlVersion)) : nullptr;
     if (!ver || ver[0] == '\0') {
         pthread_mutex_unlock(&g_gl_state_mutex);
         return caps;
     }
 
-    const char* renderer = g_real_glGetString
-        ? reinterpret_cast<const char*>(g_real_glGetString(kGlRenderer))
-        : nullptr;
+    const char* renderer = glgs ? reinterpret_cast<const char*>(glgs(kGlRenderer)) : nullptr;
 
     bool is_mg = is_mobileglues_active() ||
                  (ver && strcasestr(ver, "MobileGlues") != nullptr) ||
@@ -1445,21 +1455,21 @@ GlBackendCaps get_backend_caps() {
     caps.has_depth_clamp = is_desktop_gl || (!is_mg && ext_depth_clamp);
     caps.has_clip_cull_dist = is_desktop_gl || (!is_mg && ext_clip_cull_dist);
 
-    if (g_real_glGetIntegerv) {
+    if (glgi) {
         GLint val = 0;
-        g_real_glGetIntegerv(kGlMaxTextureSize, &val);
+        glgi(kGlMaxTextureSize, &val);
         caps.max_texture_size = (val > 0) ? val : 16384;
 
         val = 0;
-        g_real_glGetIntegerv(kGlMax3dTextureSize, &val);
+        glgi(kGlMax3dTextureSize, &val);
         caps.max_3d_texture_size = (val > 0) ? val : 2048;
 
         val = 0;
-        g_real_glGetIntegerv(kGlMaxCubeMapTextureSize, &val);
+        glgi(kGlMaxCubeMapTextureSize, &val);
         caps.max_cube_map_size = (val > 0) ? val : caps.max_texture_size;
 
         val = 0;
-        g_real_glGetIntegerv(kGlMaxArrayTextureLayers, &val);
+        glgi(kGlMaxArrayTextureLayers, &val);
         caps.max_array_layers = (val > 0) ? val : 256;
     }
 
@@ -1751,7 +1761,8 @@ char* build_merged_extensions_string(const char* base_exts) {
 }
 
 void compute_missing_exts_locked(GLint real_count) {
-    if (real_count <= 0 || !g_real_glGetStringi) {
+    auto glgsi = __atomic_load_n(&g_real_glGetStringi, __ATOMIC_ACQUIRE);
+    if (real_count <= 0 || !glgsi) {
         size_t missing = 0;
         for (size_t i = 0; i < kRequiredModExtCount; ++i) {
             if (is_extension_permitted(kRequiredModExts[i])) {
@@ -1769,7 +1780,7 @@ void compute_missing_exts_locked(GLint real_count) {
     memset(present, 0, sizeof(present));
 
     for (GLint i = 0; i < real_count; ++i) {
-        const char* ext = reinterpret_cast<const char*>(g_real_glGetStringi(kGlExtensions, i));
+        const char* ext = reinterpret_cast<const char*>(glgsi(kGlExtensions, i));
         if (!ext) continue;
         for (size_t j = 0; j < kRequiredModExtCount; ++j) {
             if (!present[j] && strcmp(ext, kRequiredModExts[j]) == 0) {
@@ -1820,12 +1831,17 @@ FnPtr resolve_egl_entry(const char* name, FnPtr self_ptr) {
 
 } // namespace
 
+void invalidate_vk_bypass_cache() {
+    __atomic_store_n(&g_vk_bypass_cached, -1, __ATOMIC_RELEASE);
+}
+
 void init_gl_subsystem_if_needed() {
     pthread_once(&g_gl_init_once, init_gl_pointers_internal);
 }
 
 void configure_sodium_gl_backend(int isAdreno, int isMali, int isXclipse) {
     if (check_and_log_mod_conflict()) return;
+    invalidate_vk_bypass_cache();
 
     uint32_t mods = __atomic_load_n(&active_perf_mods, __ATOMIC_ACQUIRE);
     bool use_mobileglues = is_mobileglues_active();
@@ -1838,6 +1854,9 @@ void configure_sodium_gl_backend(int isAdreno, int isMali, int isXclipse) {
     if ((LibreMobile_GetActiveCapabilities() & CAP_FBO_BLIT_MULTISAMPLE_FALLBACK) == 0) {
         setenv("MESA_NO_ERROR", "1", 0);
         setenv("LIBGL_NOERROR", "1", 0);
+    } else {
+        unsetenv("MESA_NO_ERROR");
+        unsetenv("LIBGL_NOERROR");
     }
     setenv("glsl_zero_init", "false", 0);
     setenv("mesa_glthread", is_truthy_env(getenv("LIBRE_GLTHREAD")) ? "true" : "false", 0);
@@ -1927,30 +1946,25 @@ LIBRE_EXPORT const unsigned char* libre_glGetString(unsigned int name) {
         LibreMobile_InitCapabilitiesFromEnv();
     }
 
+    libre::PFNGLGETSTRINGPROC glgs = __atomic_load_n(&libre::g_real_glGetString, __ATOMIC_ACQUIRE);
     if (active && name == libre::kGlRenderer) {
-        const char* raw_c = libre::g_real_glGetString
-                                ? reinterpret_cast<const char*>(libre::g_real_glGetString(libre::kGlRenderer))
-                                : nullptr;
-        pthread_mutex_lock(&libre::g_brand_mutex);
+        const char* raw_c = glgs ? reinterpret_cast<const char*>(glgs(libre::kGlRenderer)) : nullptr;
         if (raw_c && raw_c[0] != '\0') {
             if (strstr(raw_c, "LibreMobile-") != nullptr) {
-                snprintf(libre::g_branded_renderer, sizeof(libre::g_branded_renderer), "%s", raw_c);
+                snprintf(libre::t_branded_renderer, sizeof(libre::t_branded_renderer), "%s", raw_c);
             } else {
-                snprintf(libre::g_branded_renderer, sizeof(libre::g_branded_renderer),
+                snprintf(libre::t_branded_renderer, sizeof(libre::t_branded_renderer),
                          "LibreMobile-%s (%s)", LIBRE_MOBILE_VERSION_STR, raw_c);
             }
         } else {
-            snprintf(libre::g_branded_renderer, sizeof(libre::g_branded_renderer),
+            snprintf(libre::t_branded_renderer, sizeof(libre::t_branded_renderer),
                      "LibreMobile-%s", LIBRE_MOBILE_VERSION_STR);
         }
-        pthread_mutex_unlock(&libre::g_brand_mutex);
-        return reinterpret_cast<const unsigned char*>(libre::g_branded_renderer);
+        return reinterpret_cast<const unsigned char*>(libre::t_branded_renderer);
     }
 
     if (active && name == libre::kGlVersion) {
-        const char* raw_c = libre::g_real_glGetString
-                                ? reinterpret_cast<const char*>(libre::g_real_glGetString(libre::kGlVersion))
-                                : nullptr;
+        const char* raw_c = glgs ? reinterpret_cast<const char*>(glgs(libre::kGlVersion)) : nullptr;
         if (raw_c && raw_c[0] != '\0' && strstr(raw_c, "LibreMobile-") == nullptr) {
             char lead_ver[32] = "4.6.0";
             if (raw_c[0] >= '0' && raw_c[0] <= '9') {
@@ -1963,18 +1977,14 @@ LIBRE_EXPORT const unsigned char* libre_glGetString(unsigned int name) {
             } else if (LibreMobile_GetActiveCapabilities() & CAP_FORCE_CORE_PROFILE_330) {
                 snprintf(lead_ver, sizeof(lead_ver), "3.3.0");
             }
-            pthread_mutex_lock(&libre::g_brand_mutex);
-            snprintf(libre::g_branded_version, sizeof(libre::g_branded_version),
+            snprintf(libre::t_branded_version, sizeof(libre::t_branded_version),
                      "%s LibreMobile-%s (%s)", lead_ver, LIBRE_MOBILE_VERSION_STR, raw_c);
-            pthread_mutex_unlock(&libre::g_brand_mutex);
-            return reinterpret_cast<const unsigned char*>(libre::g_branded_version);
+            return reinterpret_cast<const unsigned char*>(libre::t_branded_version);
         }
     }
 
     if (name == libre::kGlExtensions) {
-        const char* raw = libre::g_real_glGetString
-                              ? reinterpret_cast<const char*>(libre::g_real_glGetString(libre::kGlExtensions))
-                              : nullptr;
+        const char* raw = glgs ? reinterpret_cast<const char*>(glgs(libre::kGlExtensions)) : nullptr;
         pthread_mutex_lock(&libre::g_ext_mutex);
         if (raw && raw[0] != '\0') {
             if (!libre::g_cached_ext_str) {
@@ -1993,8 +2003,8 @@ LIBRE_EXPORT const unsigned char* libre_glGetString(unsigned int name) {
         }
     }
 
-    if (libre::g_real_glGetString) {
-        const unsigned char* str = libre::g_real_glGetString(name);
+    if (glgs) {
+        const unsigned char* str = glgs(name);
         if (str != nullptr) return str;
     }
 
@@ -2031,15 +2041,17 @@ LIBRE_EXPORT const unsigned char* libre_glGetStringi(unsigned int name, int inde
     libre::resolve_sodium_gl_procs_locked();
     pthread_mutex_unlock(&libre::g_proc_mutex);
 
+    libre::PFNGLGETINTEGERVPROC glgi = __atomic_load_n(&libre::g_real_glGetIntegerv, __ATOMIC_ACQUIRE);
+    libre::PFNGLGETSTRINGIPROC glgsi = __atomic_load_n(&libre::g_real_glGetStringi, __ATOMIC_ACQUIRE);
     if (name == libre::kGlExtensions && index >= 0) {
         libre::GLint real_count = 0;
-        if (libre::g_real_glGetIntegerv) {
-            libre::g_real_glGetIntegerv(libre::kGlNumExtensions, &real_count);
+        if (glgi) {
+            glgi(libre::kGlNumExtensions, &real_count);
         }
         if (real_count < 0) real_count = 0;
 
-        if (libre::g_real_glGetStringi && index < real_count) {
-            return libre::g_real_glGetStringi(name, index);
+        if (glgsi && index < real_count) {
+            return glgsi(name, index);
         }
 
         pthread_mutex_lock(&libre::g_ext_mutex);
@@ -2050,8 +2062,8 @@ LIBRE_EXPORT const unsigned char* libre_glGetStringi(unsigned int name, int inde
 
         if (ext) return reinterpret_cast<const unsigned char*>(ext);
     }
-    if (libre::g_real_glGetStringi) {
-        return libre::g_real_glGetStringi(name, index);
+    if (glgsi) {
+        return glgsi(name, index);
     }
     static const unsigned char kEmpty[] = "";
     return kEmpty;
@@ -2070,8 +2082,9 @@ LIBRE_EXPORT void libre_glGetIntegerv(unsigned int pname, int* params) {
     libre::resolve_sodium_gl_procs_locked();
     pthread_mutex_unlock(&libre::g_proc_mutex);
 
-    if (libre::g_real_glGetIntegerv) {
-        libre::g_real_glGetIntegerv(pname, params);
+    libre::PFNGLGETINTEGERVPROC glgi = __atomic_load_n(&libre::g_real_glGetIntegerv, __ATOMIC_ACQUIRE);
+    if (glgi) {
+        glgi(pname, params);
     } else if (params) {
         *params = 0;
     }
@@ -2333,13 +2346,7 @@ LIBRE_EXPORT void libre_glShaderSource(unsigned int shader, int count, const cha
     libre::init_gl_subsystem_if_needed();
     libre::refresh_egl_handles();
 
-    pthread_mutex_lock(&libre::g_proc_mutex);
-    libre::resolve_sodium_gl_procs_locked();
-    libre::PFNGLSHADERSOURCEPROC real_fn = libre::g_real_glShaderSource;
-    libre::PFNGLGETSHADERIVPROC get_shader_fn = libre::g_real_glGetShaderiv;
-    bool is_mali = __atomic_load_n(&libre::g_is_mali_gpu, __ATOMIC_ACQUIRE);
-    pthread_mutex_unlock(&libre::g_proc_mutex);
-
+    libre::PFNGLSHADERSOURCEPROC real_fn = libre::load_or_resolve_sodium_proc(&libre::g_real_glShaderSource);
     if (!real_fn) return;
 
     uint64_t caps = LibreMobile_GetActiveCapabilities();
@@ -2347,6 +2354,9 @@ LIBRE_EXPORT void libre_glShaderSource(unsigned int shader, int count, const cha
         real_fn(shader, count, string, length);
         return;
     }
+
+    libre::PFNGLGETSHADERIVPROC get_shader_fn = libre::load_or_resolve_sodium_proc(&libre::g_real_glGetShaderiv);
+    bool is_mali = __atomic_load_n(&libre::g_is_mali_gpu, __ATOMIC_ACQUIRE);
 
     libre::GLint shader_type = 0;
     if (get_shader_fn) {
@@ -2480,7 +2490,8 @@ LIBRE_EXPORT void* libre_eglGetProcAddress(const char* procname) {
     if (strcmp(procname, "glGetTexLevelParameterfv") == 0) {
         return reinterpret_cast<void*>(&libre_glGetTexLevelParameterfv);
     }
-    if (strcmp(procname, "glBindFramebuffer") == 0) {
+    if (strcmp(procname, "glBindFramebuffer") == 0 ||
+        strcmp(procname, "glBindFramebufferEXT") == 0) {
         return reinterpret_cast<void*>(&libre_glBindFramebuffer);
     }
     if (strcmp(procname, "glDeleteFramebuffers") == 0 ||
@@ -2539,43 +2550,40 @@ LIBRE_EXPORT void* libre_eglGetProcAddress(const char* procname) {
         pthread_mutex_unlock(&libre::g_proc_mutex);
         if (available) return reinterpret_cast<void*>(&libre::guarded_glReadPixels);
     }
-    {
-        uint64_t caps = LibreMobile_GetActiveCapabilities();
-        if ((caps & CAP_EXT_COMPUTE_EMULATION) && strcmp(procname, "glDispatchCompute") == 0) {
-            pthread_mutex_lock(&libre::g_proc_mutex);
-            libre::resolve_sodium_gl_procs_locked();
-            bool available = (libre::g_real_glDispatchCompute != nullptr);
-            pthread_mutex_unlock(&libre::g_proc_mutex);
-            if (available) return reinterpret_cast<void*>(&libre::guarded_glDispatchCompute);
-        }
-        if ((caps & CAP_FBO_BLIT_MULTISAMPLE_FALLBACK) && strcmp(procname, "glBlitFramebuffer") == 0) {
-            pthread_mutex_lock(&libre::g_proc_mutex);
-            libre::resolve_sodium_gl_procs_locked();
-            bool available = (libre::g_real_glBlitFramebuffer != nullptr);
-            pthread_mutex_unlock(&libre::g_proc_mutex);
-            if (available) return reinterpret_cast<void*>(&libre::guarded_glBlitFramebuffer);
-        }
-        if ((caps & CAP_IMMEDIATE_MODE_LINE_SMOOTH) && strcmp(procname, "glLineWidth") == 0) {
-            pthread_mutex_lock(&libre::g_proc_mutex);
-            libre::resolve_sodium_gl_procs_locked();
-            bool available = (libre::g_real_glLineWidth != nullptr);
-            pthread_mutex_unlock(&libre::g_proc_mutex);
-            if (available) return reinterpret_cast<void*>(&libre::guarded_glLineWidth);
-        }
-        if ((caps & CAP_POLYGON_OFFSET_FIX) && strcmp(procname, "glPolygonOffset") == 0) {
-            pthread_mutex_lock(&libre::g_proc_mutex);
-            libre::resolve_sodium_gl_procs_locked();
-            bool available = (libre::g_real_glPolygonOffset != nullptr);
-            pthread_mutex_unlock(&libre::g_proc_mutex);
-            if (available) return reinterpret_cast<void*>(&libre::guarded_glPolygonOffset);
-        }
-        if ((caps & CAP_AUTO_GLSL_PRECISION) && strcmp(procname, "glShaderSource") == 0) {
-            pthread_mutex_lock(&libre::g_proc_mutex);
-            libre::resolve_sodium_gl_procs_locked();
-            bool available = (libre::g_real_glShaderSource != nullptr);
-            pthread_mutex_unlock(&libre::g_proc_mutex);
-            if (available) return reinterpret_cast<void*>(&libre_glShaderSource);
-        }
+    if (strcmp(procname, "glDispatchCompute") == 0) {
+        pthread_mutex_lock(&libre::g_proc_mutex);
+        libre::resolve_sodium_gl_procs_locked();
+        bool available = (__atomic_load_n(&libre::g_real_glDispatchCompute, __ATOMIC_ACQUIRE) != nullptr);
+        pthread_mutex_unlock(&libre::g_proc_mutex);
+        if (available) return reinterpret_cast<void*>(&libre::guarded_glDispatchCompute);
+    }
+    if (strcmp(procname, "glBlitFramebuffer") == 0) {
+        pthread_mutex_lock(&libre::g_proc_mutex);
+        libre::resolve_sodium_gl_procs_locked();
+        bool available = (__atomic_load_n(&libre::g_real_glBlitFramebuffer, __ATOMIC_ACQUIRE) != nullptr);
+        pthread_mutex_unlock(&libre::g_proc_mutex);
+        if (available) return reinterpret_cast<void*>(&libre::guarded_glBlitFramebuffer);
+    }
+    if (strcmp(procname, "glLineWidth") == 0) {
+        pthread_mutex_lock(&libre::g_proc_mutex);
+        libre::resolve_sodium_gl_procs_locked();
+        bool available = (__atomic_load_n(&libre::g_real_glLineWidth, __ATOMIC_ACQUIRE) != nullptr);
+        pthread_mutex_unlock(&libre::g_proc_mutex);
+        if (available) return reinterpret_cast<void*>(&libre::guarded_glLineWidth);
+    }
+    if (strcmp(procname, "glPolygonOffset") == 0) {
+        pthread_mutex_lock(&libre::g_proc_mutex);
+        libre::resolve_sodium_gl_procs_locked();
+        bool available = (__atomic_load_n(&libre::g_real_glPolygonOffset, __ATOMIC_ACQUIRE) != nullptr);
+        pthread_mutex_unlock(&libre::g_proc_mutex);
+        if (available) return reinterpret_cast<void*>(&libre::guarded_glPolygonOffset);
+    }
+    if (strcmp(procname, "glShaderSource") == 0) {
+        pthread_mutex_lock(&libre::g_proc_mutex);
+        libre::resolve_sodium_gl_procs_locked();
+        bool available = (__atomic_load_n(&libre::g_real_glShaderSource, __ATOMIC_ACQUIRE) != nullptr);
+        pthread_mutex_unlock(&libre::g_proc_mutex);
+        if (available) return reinterpret_cast<void*>(&libre_glShaderSource);
     }
     if (strcmp(procname, "glMultiDrawElementsIndirect") == 0) {
         pthread_mutex_lock(&libre::g_proc_mutex);
@@ -2651,14 +2659,16 @@ LIBRE_EXPORT void* libre_eglGetProcAddress(const char* procname) {
         if (strcmp(procname, "eglCreateImage") == 0) return reinterpret_cast<void*>(&eglCreateImage);
         if (strcmp(procname, "eglDestroyImage") == 0) return reinterpret_cast<void*>(&eglDestroyImage);
     }
-    if (libre::g_real_eglGetProcAddress &&
-        libre::g_real_eglGetProcAddress != reinterpret_cast<PFNEGLGETPROCADDRESSPROC>(&libre_eglGetProcAddress) &&
-        libre::g_real_eglGetProcAddress != reinterpret_cast<PFNEGLGETPROCADDRESSPROC>(&eglGetProcAddress)) {
-        void* ptr = reinterpret_cast<void*>(libre::g_real_eglGetProcAddress(procname));
+    auto real_egpa = __atomic_load_n(&libre::g_real_eglGetProcAddress, __ATOMIC_ACQUIRE);
+    if (real_egpa &&
+        real_egpa != reinterpret_cast<PFNEGLGETPROCADDRESSPROC>(&libre_eglGetProcAddress) &&
+        real_egpa != reinterpret_cast<PFNEGLGETPROCADDRESSPROC>(&eglGetProcAddress)) {
+        void* ptr = reinterpret_cast<void*>(real_egpa(procname));
         if (ptr) return ptr;
     }
-    if (libre::g_current_egl_handle && !libre::handle_belongs_to_self(libre::g_current_egl_handle)) {
-        void* ptr = dlsym(libre::g_current_egl_handle, procname);
+    void* cur_egl = __atomic_load_n(&libre::g_current_egl_handle, __ATOMIC_ACQUIRE);
+    if (cur_egl && !libre::handle_belongs_to_self(cur_egl)) {
+        void* ptr = dlsym(cur_egl, procname);
         if (ptr) return ptr;
     }
     if (void* gles = libre::acquire_system_gles_handle()) {
@@ -2813,6 +2823,9 @@ LIBRE_EXPORT EGLBoolean eglMakeCurrent(EGLDisplay dpy, EGLSurface draw, EGLSurfa
     EGLBoolean ok = fn ? fn(dpy, draw, read, ctx) : EGL_FALSE;
     if (ok) {
         __atomic_add_fetch(&libre::g_gl_state_epoch, 1u, __ATOMIC_RELEASE);
+        if (ctx != EGL_NO_CONTEXT) {
+            __atomic_store_n(&libre::g_backend_caps_probed, false, __ATOMIC_RELEASE);
+        }
         libre::t_cap_known = 0;
         libre::t_cap_enabled = 0;
         libre::t_draw_fbo_tracked = false;

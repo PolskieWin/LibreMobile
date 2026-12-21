@@ -3,6 +3,7 @@
 
 #include <android/native_window.h>
 #include <atomic>
+#include <ctype.h>
 #include <dlfcn.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -61,10 +62,34 @@ bool id_in_array(uint16_t id, const uint16_t* arr, size_t count) {
     return false;
 }
 
+bool has_digit(const char* s) {
+    for (; *s != '\0'; ++s) {
+        if (isdigit(static_cast<unsigned char>(*s))) return true;
+    }
+    return false;
+}
+
+bool match_word_ci(const char* target, const char* needle) {
+    size_t nlen = strlen(needle);
+    if (nlen == 0) return false;
+    const char* p = target;
+    while ((p = strcasestr(p, needle)) != nullptr) {
+        bool left_ok = (p == target || !isalnum(static_cast<unsigned char>(p[-1])));
+        bool right_ok = !isalnum(static_cast<unsigned char>(p[nlen]));
+        if (left_ok && right_ok) return true;
+        p += 1;
+    }
+    return false;
+}
+
 bool str_in_list(const char* target, const char* const* list, size_t count) {
     if (!target || !target[0]) return false;
     for (size_t i = 0; i < count; ++i) {
-        if (strcasestr(target, list[i]) != nullptr) return true;
+        if (has_digit(list[i])) {
+            if (strcasestr(target, list[i]) != nullptr) return true;
+        } else {
+            if (match_word_ci(target, list[i])) return true;
+        }
     }
     return false;
 }
@@ -302,9 +327,11 @@ void libre_on_library_load() {
         unset_gl_translation_env_for_vulkanmod();
         setenv("LIBRE_VULKANMOD_ACTIVE", "1", 1);
         setenv("LIBRE_VULKANMOD_ICD_BYPASS", "1", 1);
+        invalidate_vk_bypass_cache();
     } else if (native_vk) {
         unset_gl_translation_env_for_vulkanmod();
         setenv("LIBRE_VULKANMOD_ICD_BYPASS", "1", 1);
+        invalidate_vk_bypass_cache();
     }
     if (mods & (MOD_LITHIUM | MOD_C2ME | MOD_ENTITYCULLING | MOD_E4MC)) {
         libre_bind_worker_threads(LIBRE_THREAD_TIER_AUTO);
@@ -382,6 +409,7 @@ LIBRE_EXPORT void libre_setup_mod_compat(void) {
     if ((mods & MOD_VULKANMOD) || libre::is_native_vulkan_api_env()) {
         libre::unset_gl_translation_env_for_vulkanmod();
         setenv("LIBRE_VULKANMOD_ICD_BYPASS", "1", 1);
+        libre::invalidate_vk_bypass_cache();
         setenv("MESA_DISK_CACHE_SINGLE_FILE", "1", 0);
         setenv("MESA_SHADER_CACHE_MAX_SIZE", "512M", 0);
         setenv("MESA_GLSL_CACHE_MAX_SIZE", "512M", 0);

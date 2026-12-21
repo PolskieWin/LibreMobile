@@ -13,10 +13,15 @@ if [ ! -f "$SO_PATH" ]; then
 fi
 
 SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
-if ! command -v aapt2 >/dev/null 2>&1 && [ -d "$SDK_ROOT/build-tools" ]; then
-    BT_DIR="$(find "$SDK_ROOT/build-tools" -maxdepth 1 -mindepth 1 | sort -V | tail -n 1)"
-    if [ -n "$BT_DIR" ] && [ -d "$BT_DIR" ]; then
-        export PATH="$BT_DIR:$PATH"
+if [ -d "$SDK_ROOT/build-tools" ]; then
+    if ! command -v aapt2 >/dev/null 2>&1 || \
+       ! command -v d8 >/dev/null 2>&1 || \
+       ! command -v zipalign >/dev/null 2>&1 || \
+       ! command -v apksigner >/dev/null 2>&1; then
+        BT_DIR="$(find "$SDK_ROOT/build-tools" -maxdepth 1 -mindepth 1 | sort -V | tail -n 1)"
+        if [ -n "$BT_DIR" ] && [ -d "$BT_DIR" ]; then
+            export PATH="$PATH:$BT_DIR"
+        fi
     fi
 fi
 

@@ -40,6 +40,7 @@ size_t get_system_page_size();
 
 void configure_sodium_gl_backend(int isAdreno, int isMali, int isXclipse);
 void init_gl_subsystem_if_needed();
+void invalidate_vk_bypass_cache();
 
 int prepare_vulkanmod_fastpath(int isAdreno, int isMali, int isXclipse, bool explicit_vulkanmod);
 uint32_t probe_vulkan_api_version_internal();

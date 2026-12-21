@@ -117,7 +117,7 @@ uint32_t mod_id_to_flag(const char* mod_id) {
     if (strcasecmp(mod_id, "vulkanmod") == 0 || strcasecmp(mod_id, "vulkan-mod") == 0) {
         return MOD_VULKANMOD;
     }
-    if (strcasecmp(mod_id, "sodium") == 0) {
+    if (strcasecmp(mod_id, "sodium") == 0 || strcasecmp(mod_id, "embeddium") == 0) {
         return MOD_SODIUM;
     }
     if (strcasecmp(mod_id, "lithium") == 0) {
@@ -129,7 +129,7 @@ uint32_t mod_id_to_flag(const char* mod_id) {
     if (strcasecmp(mod_id, "immediatelyfast") == 0 || strcasecmp(mod_id, "immediately-fast") == 0) {
         return MOD_IMMEDIATELYFAST;
     }
-    if (strcasecmp(mod_id, "iris") == 0) {
+    if (strcasecmp(mod_id, "iris") == 0 || strcasecmp(mod_id, "oculus") == 0) {
         return MOD_IRIS;
     }
     if (strcasecmp(mod_id, "c2me") == 0 ||
@@ -139,7 +139,9 @@ uint32_t mod_id_to_flag(const char* mod_id) {
     }
     if (strcasecmp(mod_id, "entityculling") == 0 ||
         strcasecmp(mod_id, "entity-culling") == 0 ||
-        strcasecmp(mod_id, "entity_culling") == 0) {
+        strcasecmp(mod_id, "entity_culling") == 0 ||
+        strcasecmp(mod_id, "moreculling") == 0 ||
+        strcasecmp(mod_id, "more-culling") == 0) {
         return MOD_ENTITYCULLING;
     }
     if (strcasecmp(mod_id, "modernfix") == 0 ||
@@ -147,7 +149,9 @@ uint32_t mod_id_to_flag(const char* mod_id) {
         strcasecmp(mod_id, "modern_fix") == 0) {
         return MOD_MODERNFIX;
     }
-    if (strcasecmp(mod_id, "flashback") == 0) {
+    if (strcasecmp(mod_id, "flashback") == 0 ||
+        strcasecmp(mod_id, "replaymod") == 0 ||
+        strcasecmp(mod_id, "replay-mod") == 0) {
         return MOD_FLASHBACK;
     }
     if (strcasecmp(mod_id, "voxy") == 0 ||
@@ -196,7 +200,7 @@ uint32_t detect_from_manifestless_filename(const char* filename) {
     if (match_filename_stem(filename, "vulkanmod") || match_filename_stem(filename, "vulkan-mod")) {
         return MOD_VULKANMOD;
     }
-    if (match_filename_stem(filename, "sodium")) {
+    if (match_filename_stem(filename, "sodium") || match_filename_stem(filename, "embeddium")) {
         return MOD_SODIUM;
     }
     if (match_filename_stem(filename, "lithium")) {
@@ -208,19 +212,24 @@ uint32_t detect_from_manifestless_filename(const char* filename) {
     if (match_filename_stem(filename, "immediatelyfast") || match_filename_stem(filename, "immediately-fast")) {
         return MOD_IMMEDIATELYFAST;
     }
-    if (match_filename_stem(filename, "iris")) {
+    if (match_filename_stem(filename, "iris") || match_filename_stem(filename, "oculus")) {
         return MOD_IRIS;
     }
     if (match_filename_stem(filename, "c2me") || strncasecmp(filename, "c2me-", 5) == 0) {
         return MOD_C2ME;
     }
-    if (match_filename_stem(filename, "entityculling") || match_filename_stem(filename, "entity-culling")) {
+    if (match_filename_stem(filename, "entityculling") ||
+        match_filename_stem(filename, "entity-culling") ||
+        match_filename_stem(filename, "moreculling") ||
+        match_filename_stem(filename, "more-culling")) {
         return MOD_ENTITYCULLING;
     }
     if (match_filename_stem(filename, "modernfix") || match_filename_stem(filename, "modern-fix")) {
         return MOD_MODERNFIX;
     }
-    if (match_filename_stem(filename, "flashback")) {
+    if (match_filename_stem(filename, "flashback") ||
+        match_filename_stem(filename, "replaymod") ||
+        match_filename_stem(filename, "replay-mod")) {
         return MOD_FLASHBACK;
     }
     if (match_filename_stem(filename, "voxy") ||
@@ -368,10 +377,11 @@ bool extract_mod_id_from_json(const char* json, bool is_quilt, char* out_id, siz
     return false;
 }
 
-bool extract_mod_id_from_toml(const char* toml, char* out_id, size_t out_cap) {
-    if (!toml || !out_id || out_cap == 0) return false;
-    out_id[0] = '\0';
+uint32_t extract_mod_flags_from_toml(const char* toml) {
+    if (!toml) return LIBRE_MOD_NONE;
 
+    uint32_t flags = LIBRE_MOD_NONE;
+    char mod_id[128];
     bool in_mods = false;
     const char* p = toml;
     while (*p != '\0') {
@@ -417,13 +427,13 @@ bool extract_mod_id_from_toml(const char* toml, char* out_id, size_t out_cap) {
         }
         size_t v_len = static_cast<size_t>(v_end - v_start);
         if (v_len == 0) continue;
-        size_t copy_len = v_len < out_cap - 1 ? v_len : out_cap - 1;
-        memcpy(out_id, v_start, copy_len);
-        out_id[copy_len] = '\0';
-        return true;
+        size_t copy_len = v_len < sizeof(mod_id) - 1 ? v_len : sizeof(mod_id) - 1;
+        memcpy(mod_id, v_start, copy_len);
+        mod_id[copy_len] = '\0';
+        flags |= mod_id_to_flag(mod_id);
     }
 
-    return false;
+    return flags;
 }
 
 bool decompress_raw_deflate(const uint8_t* in_data, size_t in_size, char* out_buf, size_t out_cap) {
@@ -615,16 +625,16 @@ uint32_t inspect_jar_mod_flags(const char* full_path, const char* filename, char
         if (read_zip_entry_payload(fp, chosen.local_offset, chosen.method, chosen.comp_size,
                                    scratch, scratch_cap)) {
             char mod_id[128] = {0};
-            bool parsed = false;
             if (chosen.kind == ManifestKind::FabricJson) {
-                parsed = extract_mod_id_from_json(scratch, false, mod_id, sizeof(mod_id));
+                if (extract_mod_id_from_json(scratch, false, mod_id, sizeof(mod_id))) {
+                    detected = mod_id_to_flag(mod_id);
+                }
             } else if (chosen.kind == ManifestKind::QuiltJson) {
-                parsed = extract_mod_id_from_json(scratch, true, mod_id, sizeof(mod_id));
+                if (extract_mod_id_from_json(scratch, true, mod_id, sizeof(mod_id))) {
+                    detected = mod_id_to_flag(mod_id);
+                }
             } else if (chosen.kind == ManifestKind::ModsToml) {
-                parsed = extract_mod_id_from_toml(scratch, mod_id, sizeof(mod_id));
-            }
-            if (parsed) {
-                detected = mod_id_to_flag(mod_id);
+                detected = extract_mod_flags_from_toml(scratch);
             }
         }
     } else {
@@ -678,7 +688,9 @@ bool ensure_perf_mods_scanned_before_init() {
     bool has_dir = resolve_mods_directory(nullptr, resolved_dir, sizeof(resolved_dir));
 
     pthread_mutex_lock(&g_scan_mutex);
-    if (!g_has_scanned || (has_dir && strcmp(resolved_dir, g_last_scanned_dir) != 0)) {
+    if (!g_has_scanned ||
+        (has_dir && strcmp(resolved_dir, g_last_scanned_dir) != 0) ||
+        (!has_dir && g_last_scanned_dir[0] != '\0')) {
         uint32_t mask = LIBRE_MOD_NONE;
         if (has_dir) {
             mask = scan_mods_dir_internal(resolved_dir);
@@ -704,6 +716,7 @@ bool ensure_perf_mods_scanned_before_init() {
             LOGI("No active mods/ directory found during pre-init scan; active_perf_mods=0x0");
         }
         __atomic_store_n(&active_perf_mods, mask, __ATOMIC_RELEASE);
+        invalidate_vk_bypass_cache();
         g_has_scanned = true;
     }
     pthread_mutex_unlock(&g_scan_mutex);
@@ -783,6 +796,7 @@ LIBRE_EXPORT uint32_t libre_scan_perf_mods(const char* mods_or_profile_dir) {
              mods_or_profile_dir ? mods_or_profile_dir : "auto");
     }
     __atomic_store_n(&active_perf_mods, mask, __ATOMIC_RELEASE);
+    libre::invalidate_vk_bypass_cache();
     libre::g_has_scanned = true;
     pthread_mutex_unlock(&libre::g_scan_mutex);
 
