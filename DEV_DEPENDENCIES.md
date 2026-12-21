@@ -1,6 +1,6 @@
 # LibreMobile Developer Dependencies Guide
 
-Accurate dependency breakdown from reviewing **`PolskieWin/LibreMobile` v4.30** (`CMakeLists.txt`, `src/`, `sdk/`, `scripts/`, `compat/`, `.github/workflows/build.yml`) and its host wrapper `LibreMobileRenderSpec.java`.
+Dependency breakdown from reviewing **`PolskieWin/LibreMobile` v4.30** (`CMakeLists.txt`, `src/`, `sdk/`, `scripts/`, `compat/`, `.github/workflows/build.yml`) and its host wrapper `LibreMobileRenderSpec.java` in `libre-launcher`.
 
 ## Architecture Split
 
@@ -18,30 +18,30 @@ Accurate dependency breakdown from reviewing **`PolskieWin/LibreMobile` v4.30** 
 
 ### Backend A: Mesa / Zink + Kopper (Default GL 4.6 Path)
 
-Selected by default (`LIBRE_SODIUM_BACKEND=zink`, `MESA_LOADER_DRIVER_OVERRIDE=zink`, `MESA_GL_VERSION_OVERRIDE=4.6`, `MESA_GLSL_VERSION_OVERRIDE=460`, `ZINK_DESCRIPTORS=auto`).
+Used whenever MobileGlues is not detected and native Vulkan bypass is not active (`configure_sodium_gl_backend` sets `LIBRE_SODIUM_BACKEND=zink`, `MESA_LOADER_DRIVER_OVERRIDE=zink`, `MESA_GL_VERSION_OVERRIDE=4.6`, `MESA_GLSL_VERSION_OVERRIDE=460`, `ZINK_DESCRIPTORS=auto`).
 
 | Library | Role | Required? |
 | --- | --- | --- |
-| `libEGL_mesa.so` | Mesa EGL frontend loaded directly by LibreMobile (`LIBRE_REAL_EGL` or auto-discovery). | Yes (required by `LibreMobileRenderSpec.hasMesa()`). |
-| `libgallium_dri.so` | Mesa Gallium driver providing **Zink** (GL 4.6 over Vulkan) and **Kopper** (Mesa's Vulkan/EGL WSI path). | Yes (runtime dependency of `libEGL_mesa.so`). |
-| `libdrm.so` | Mesa userspace DRM runtime dependency. | Yes (runtime dependency of Mesa builds). |
-| Vulkan driver (see Backend C) | Underlying Vulkan ICD that Zink translates OpenGL calls onto. | Yes (Turnip `libvulkan_freedreno.so` on Adreno, or system `libvulkan.so`). |
+| `libEGL_mesa.so` | Mesa EGL frontend loaded via `LIBRE_REAL_EGL` or auto-discovery (`$LIBRE_VERSION_NATIVES_DIR`, `$POJAV_NATIVE_LIB_DIR`, default linker path). | Required for Mesa/Zink mode and by `LibreMobileRenderSpec.hasMesa()`. Not required in standalone MobileGlues or Native Vulkan modes. |
+| `libgallium_dri.so` | Mesa Gallium driver providing **Zink** (GL 4.6 over Vulkan) and **Kopper** (Mesa's Vulkan/EGL WSI path). | Yes (paired with `libEGL_mesa.so`). |
+| `libdrm.so` | Mesa userspace DRM library. | Depends on Mesa build config (bundled alongside `libEGL_mesa.so` and `libgallium_dri.so` in `libre-launcher`'s `mesa.aar`). |
+| Vulkan ICD (see Backend C) | Underlying Vulkan driver Zink translates OpenGL onto. | Yes (`libvulkan_freedreno.so` / Turnip on Adreno, or OEM driver via `libvulkan.so` on Mali/Immortalis/Xclipse). |
 
 > **Kopper:** There is no standalone `libkopper.so`. Kopper is compiled into Mesa (`libEGL_mesa.so` + `libgallium_dri.so`) as Zink's Vulkan swapchain/WSI layer. Build Mesa with **Zink + Kopper** enabled.
 
 ### Backend B: MobileGlues (Alternative GL 4.6 Path)
 
-Activated when `libmobileglues.so` is already loaded (`RTLD_NOLOAD`), or via `LIBRE_SODIUM_BACKEND=mobileglues`, `LIBGL_GLES`, or `LIBGL_EGL`.
+Selected when `LIBRE_SODIUM_BACKEND=mobileglues`, when `libmobileglues.so` is already loaded (`RTLD_NOLOAD`), or when `"mobileglues"` appears in `LIBGL_GLES` or `LIBGL_EGL`. Overridden if `LIBRE_SODIUM_BACKEND=zink`.
 
 | Library | Upstream / Reference | Role |
 | --- | --- | --- |
-| `libmobileglues.so` | `MobileGL-Dev/MobileGlues-release` (`V2.0.1.1` in `libre-launcher`, SHA-256 `63dce6e928b4089f3efcac972bd930efe508fa7ea9ca8ead5d6900bcbd6f76a0`) | GL 4.6 translation library loaded by LibreMobile. Unsets `MESA_LOADER_DRIVER_OVERRIDE`. |
+| `libmobileglues.so` | `MobileGL-Dev/MobileGlues-release` (`V2.0.1.1` in `libre-launcher`, SHA-256 `63dce6e928b4089f3efcac972bd930efe508fa7ea9ca8ead5d6900bcbd6f76a0`) | GL 4.6 translation library searched via `RTLD_NOLOAD`, `$LIBRE_VERSION_NATIVES_DIR`, `$POJAV_NATIVE_LIB_DIR`, and linker path. Unsets `MESA_LOADER_DRIVER_OVERRIDE`. |
 
-*(LibreMobile itself never `dlopen`s ANGLE directly; it only checks `"ANGLE"` in `GL_RENDERER` strings to identify a GLES backend. If your MobileGlues build is configured to run on ANGLE, bundle ANGLE's `libEGL_angle.so` + `libGLESv2_angle.so` for MobileGlues.)*
+*(LibreMobile never `dlopen`s ANGLE directly; it only checks `"ANGLE"` in `GL_RENDERER` strings for GLES detection and `GL_ANGLE_clip_cull_distance` for capability probing. If your MobileGlues build targets ANGLE, bundle `libEGL_angle.so` + `libGLESv2_angle.so` for MobileGlues.)*
 
 ### Backend C: Native Vulkan (VulkanMod / MC 26.2+)
 
-Activated when `MOD_VULKANMOD` is detected or `LIBRE_GRAPHICS_API=vulkan` (or `LIBRE_VULKANMOD_ICD_BYPASS=1`). Unsets GL/Zink env overrides and skips EGL/MobileGlues/Zink.
+Activated when `(MOD_VULKANMOD && !(MOD_SODIUM || MOD_IRIS))`, when `LIBRE_GRAPHICS_API=vulkan` (without `MOD_IRIS`), or when `LIBRE_VULKANMOD_ICD_BYPASS` is `1`/`true`. Note that `MOD_VULKANMOD` combined with `MOD_SODIUM` or `MOD_IRIS` (or `MOD_IRIS` in native Vulkan mode) aborts init as a conflict. Unsets GL/Zink env overrides and skips EGL/MobileGlues/Zink.
 
 `vulkan_fastpath.cpp` resolves the Vulkan driver in this exact order:
 
@@ -56,6 +56,8 @@ Activated when `MOD_VULKANMOD` is detected or `LIBRE_GRAPHICS_API=vulkan` (or `L
    - `VK_DRIVER_FILES`
 5. Already-loaded `libvulkan_freedreno.so` (Turnip) or `vulkan.adreno.so` (`RTLD_NOLOAD`)
 6. Android system Vulkan loader `libvulkan.so` (uses OEM ICD: Mali/Immortalis, Samsung Xclipse, Qualcomm Adreno)
+
+Vulkan extensions queried/enabled dynamically: `VK_KHR_surface` + `VK_KHR_android_surface` (surface attachment) and `VK_KHR_external_memory_fd` + `VK_KHR_external_semaphore_fd` (when `MOD_VOXY` is active and supported by the device).
 
 ### Fallback GL/EGL & Optional Runtime Libraries
 
@@ -100,7 +102,7 @@ Compiler/linker notes (`CMakeLists.txt`):
 | --- | --- | --- |
 | **JDK** (`javac`, `jar`, `keytool`) | `build-apk.sh`, `build-aar.sh` | Targets Java 8 (`-source 8 -target 8`). Zero external Java dependencies (`android.*` and `java.*` only). |
 | **Android SDK Platform (`android.jar`)** | `build-apk.sh`, `build-aar.sh` | API 34+ recommended (`targetSdkVersion="34"` in plugin manifest). Set `ANDROID_JAR` or `ANDROID_SDK_ROOT` / `ANDROID_HOME`. |
-| **Android SDK Build-Tools** (`aapt2`, `d8`, `zipalign`, `apksigner`) | `build-apk.sh` | Auto-resolved from highest version under `$ANDROID_SDK_ROOT/build-tools`. `d8` uses `--min-api 24`. |
+| **Android SDK Build-Tools** (`aapt2`, `d8`, `zipalign`, `apksigner`) | `build-apk.sh` | If `aapt2` is not on `PATH`, the script adds the highest version under `$ANDROID_SDK_ROOT/build-tools`; if `aapt2` is on `PATH`, the other tools must also be on `PATH`. `d8` uses `--min-api 24`. |
 | **Signing Keystore** | `build-apk.sh` | Uses `$KEYSTORE`, then `$HOME/.android/libre-plugin-debug.keystore`; falls back to an ephemeral RSA-2048 `debug.keystore` (`androiddebugkey` / `android`). |
 | **POSIX / GNU CLI tools** | All scripts & CI | `bash`, `zip`, `unzip`, `find`, `sed`, `sort`, `head`, `tail`, `nproc`, `sha256sum`. |
 | **GitHub CLI (`gh`)** | Optional | Release verification (`gh attestation verify`). |
@@ -121,7 +123,7 @@ Compiler/linker notes (`CMakeLists.txt`):
 - **Env vars read by native code:**
   - Backend/GL/EGL: `LIBRE_MOBILE_ACTIVE`, `LIBRE_GRAPHICS_API`, `LIBRE_SODIUM_BACKEND`, `LIBRE_REAL_EGL`, `LIBRE_VERSION_NATIVES_DIR`, `POJAV_NATIVE_LIB_DIR`, `LIBGL_EGL`, `LIBGL_GLES`, `LIBRE_VULKANMOD_ICD_BYPASS`.
   - Vulkan ICDs: `LIBRE_VULKAN_DRIVER`, `LIBRE_TURNIP_DRIVER`, `VULKAN_DRIVER_PATH`, `VK_ICD_FILENAMES`, `VK_DRIVER_FILES`.
-  - Compat/mods: `LIBREMOBILE_CAP_MASK`, `LIBRE_MODS_DIR`, `MODS_DIR`, `LIBRE_PROFILE_DIR`, `LIBRE_GAME_DIR`, `POJAV_GAME_DIR`, `MINECRAFT_DIR`, `GAME_DIR`.
+  - Compat/mods: `LIBREMOBILE_CAP_MASK`; direct `mods/` path via `LIBRE_MODS_DIR`, `MODS_DIR`; profile/game dirs (checked with `/mods` and `/.minecraft/mods` appended) via `LIBRE_PROFILE_DIR`, `LIBRE_GAME_DIR`, `POJAV_GAME_DIR`, `MINECRAFT_DIR`, `GAME_DIR`, then `getcwd()` and `$HOME`.
   - Tuning/workarounds: `FORCE_VSYNC`, `LIBRE_UNCAPPED_FPS`, `LIBRE_VULKANMOD_SAFE_WSI`, `LIBRE_FLASHBACK_VULKAN_BRIDGE`, `LIBRE_GLTHREAD`, `LIBRE_ALLOW_GLFINISH`, `LIBRE_SODIUM_EMULATE_MDI`, `LIBRE_SODIUM_NO_COHERENT_MAP`, `TU_DEBUG`.
   - Shader cache pre-warm: `MESA_SHADER_CACHE_DIR`, `MESA_GLSL_CACHE_DIR`, `XDG_CACHE_HOME`, `HOME` (`mesa_shader_cache_sf`, `mesa_shader_cache_db`, `mesa_shader_cache`).
 
@@ -130,7 +132,7 @@ Compiler/linker notes (`CMakeLists.txt`):
 ## 4. Code Review Notes & Developer Gaps
 
 1. **Backends are external:** `LibreMobile` outputs only `libremobile.so` (plus AAR/SDK/APK wrappers). Hosts must ship Mesa (`libEGL_mesa.so`, `libgallium_dri.so` with Zink+Kopper, `libdrm.so`, Turnip) and/or MobileGlues (`libmobileglues.so`), or rely on a Vulkan ICD / `libvulkan.so`.
-2. **JNI class mismatch in the AAR:** `libremobile.h` / `libremobile.cpp` export 15 JNI symbols for `git.artdeell.mojo.game.renderer.impl.LibreMobileRenderSpec`, while `org.libre.mobile.sdk.LibreMobileSdk` declares **no** `native` methods.
+2. **JNI & host-repo divergence:** `libremobile.h` / `libremobile.cpp` export 15 JNI symbols for `git.artdeell.mojo.game.renderer.impl.LibreMobileRenderSpec`, while `org.libre.mobile.sdk.LibreMobileSdk` declares **no** `native` methods. In `libre-launcher`, `app_libre/src/main/jni/libremobile/` builds a separate 3-file copy into `libmojort.so` and `LibreMobileRenderSpec.java` loads `"mojort"` and declares only 5 of those 15 native methods (`nativeIsFlagshipAdreno`, `nativeSetupSnapdragon`, `nativeSetupMobile`, `nativeSetCapabilityMask`, `nativeGetActiveCapabilities`).
 3. **`compat/list.txt` (`RULE_V1`) is not parsed in C++:** `mod_inspector.cpp` only scans `.jar` manifests (`fabric.mod.json`, `quilt.mod.json`, `META-INF/neoforge.mods.toml`, `META-INF/mods.toml`) and filename stems for hardcoded `MOD_*` flags. Host launchers must parse `compat/list.txt` and pass `LIBREMOBILE_CAP_MASK` / `LibreMobile_SetCapabilityMask()`.
 4. **Launcher-only env hints in `compat/list.txt`:** `LIBRE_ENABLE_RECORDING_SHIM=1` and `LIBRE_DESKTOP_AWT_STUB=1` are not read in `src/main/cpp/`.
 5. **Unused capability flag:** `CAP_IGNORE_UNSUPPORTED_DSA` (`1ULL << 5`) is defined in `libremobile_caps.h` and parsed in `LibreMobileSdk.java`, but never checked in `src/main/cpp/`.
@@ -156,7 +158,9 @@ VERSION=4.30 bash scripts/build-apk.sh build-arm64/libremobile.so
 VERSION=4.30 bash scripts/build-aar.sh build-arm64/libremobile.so
 VERSION=4.30 bash scripts/build-sdk-zip.sh build-arm64/libremobile.so
 
-"$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" -d build-arm64/libremobile.so
-"$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" -l build-arm64/libremobile.so | grep LOAD
-"$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm" -D --defined-only build-arm64/libremobile.so
+LLVM_READELF=$(find "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt" -name llvm-readelf | head -n 1)
+LLVM_NM=$(find "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt" -name llvm-nm | head -n 1)
+"$LLVM_READELF" -d build-arm64/libremobile.so
+"$LLVM_READELF" -l build-arm64/libremobile.so | grep LOAD
+"$LLVM_NM" -D --defined-only build-arm64/libremobile.so
 ```
