@@ -201,7 +201,7 @@ Everything a launcher developer must add or check before launching Minecraft wit
 ### E. Runtime Verification Checks
 - [ ] Check `adb logcat -s LibreMobile` for `Activating LibreMobile Engine v4.30`, scanned mods mask, backend selection (`Zink over Vulkan ...`, `MobileGlues`, or `native Vulkan fast-path`), and zero `ERROR:` conflict / missing-EGL messages.
 - [ ] Confirm Minecraft **F3** shows:
-  - **GL mode:** `GL_RENDERER` = `LibreMobile-4.30 (<backend>)` and `GL_VERSION` = `<ver> LibreMobile-4.30 (<raw>)` (leading numeric version preserved).
+  - **GL mode:** `GL_RENDERER` = `<GPU> (Vulkan <ver>)` (deduplicated, internal driver tags stripped; fallback `LibreMobile-4.30` when empty) and `GL_VERSION` = `<ver> LibreMobile-4.30 (Mesa <ver>)` (leading numeric version preserved; profile & git hash stripped).
   - **Vulkan mode:** `deviceName` = `LibreMobile-4.30 | <GPU>`.
   - **Branding off (`LIBRE_MOBILE_ACTIVE=0`):** disables both GL and Vulkan branding.
 - [ ] Confirm shader cache files appear in `$MESA_SHADER_CACHE_DIR` (`mesa_shader_cache_sf` / `mesa_shader_cache_db`).
