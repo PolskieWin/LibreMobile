@@ -73,6 +73,34 @@ PFN_vkCreateDevice g_real_vkCreateDevice = nullptr;
 PFN_vkDestroyDevice g_real_vkDestroyDevice = nullptr;
 PFN_vkGetPhysicalDeviceProperties g_real_vkGetPhysicalDeviceProperties = nullptr;
 PFN_vkGetPhysicalDeviceProperties2 g_real_vkGetPhysicalDeviceProperties2 = nullptr;
+PFN_vkGetPhysicalDeviceProperties2 g_real_vkGetPhysicalDeviceProperties2KHR = nullptr;
+
+struct LibreVkBaseOutStructure {
+    int32_t sType;
+    void* pNext;
+};
+
+struct LibreVkPhysicalDeviceDriverProperties {
+    int32_t sType;
+    void* pNext;
+    uint32_t driverID;
+    char driverName[256];
+    char driverInfo[256];
+    uint8_t conformanceVersion[4];
+};
+
+void trim_vk_driver_props(VkPhysicalDeviceProperties2* pProperties2) {
+    if (!pProperties2) return;
+    auto* cur = static_cast<LibreVkBaseOutStructure*>(pProperties2->pNext);
+    while (cur != nullptr) {
+        // VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES = 1000196001
+        if (cur->sType == 1000196001) {
+            auto* dp = reinterpret_cast<LibreVkPhysicalDeviceDriverProperties*>(cur);
+            dp->driverInfo[0] = '\0';
+        }
+        cur = static_cast<LibreVkBaseOutStructure*>(cur->pNext);
+    }
+}
 
 void brand_vk_device_name(char device_name[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE]) {
     if (!device_name) return;
@@ -111,6 +139,21 @@ void VKAPI_CALL hook_vkGetPhysicalDeviceProperties2(
     fn(physicalDevice, pProperties);
     if (pProperties) {
         brand_vk_device_name(pProperties->properties.deviceName);
+        trim_vk_driver_props(pProperties);
+    }
+}
+
+void VKAPI_CALL hook_vkGetPhysicalDeviceProperties2KHR(
+        VkPhysicalDevice physicalDevice,
+        VkPhysicalDeviceProperties2* pProperties) {
+    pthread_mutex_lock(&g_vk_mutex);
+    PFN_vkGetPhysicalDeviceProperties2 fn = g_real_vkGetPhysicalDeviceProperties2KHR;
+    pthread_mutex_unlock(&g_vk_mutex);
+    if (!fn) return;
+    fn(physicalDevice, pProperties);
+    if (pProperties) {
+        brand_vk_device_name(pProperties->properties.deviceName);
+        trim_vk_driver_props(pProperties);
     }
 }
 
@@ -905,12 +948,17 @@ PFN_vkVoidFunction VKAPI_CALL dispatch_instance_proc(VkInstance instance, const 
         pthread_mutex_unlock(&g_vk_mutex);
         return reinterpret_cast<PFN_vkVoidFunction>(&hook_vkGetPhysicalDeviceProperties);
     }
-    if (strcmp(pName, "vkGetPhysicalDeviceProperties2") == 0 ||
-        strcmp(pName, "vkGetPhysicalDeviceProperties2KHR") == 0) {
+    if (strcmp(pName, "vkGetPhysicalDeviceProperties2") == 0) {
         pthread_mutex_lock(&g_vk_mutex);
         g_real_vkGetPhysicalDeviceProperties2 = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(fn);
         pthread_mutex_unlock(&g_vk_mutex);
         return reinterpret_cast<PFN_vkVoidFunction>(&hook_vkGetPhysicalDeviceProperties2);
+    }
+    if (strcmp(pName, "vkGetPhysicalDeviceProperties2KHR") == 0) {
+        pthread_mutex_lock(&g_vk_mutex);
+        g_real_vkGetPhysicalDeviceProperties2KHR = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(fn);
+        pthread_mutex_unlock(&g_vk_mutex);
+        return reinterpret_cast<PFN_vkVoidFunction>(&hook_vkGetPhysicalDeviceProperties2KHR);
     }
     if (strcmp(pName, "vkCreateSwapchainKHR") == 0) {
         return reinterpret_cast<PFN_vkVoidFunction>(&hook_vkCreateSwapchainKHR);
@@ -1078,6 +1126,69 @@ LIBRE_EXPORT PFN_vkVoidFunction VKAPI_CALL vkGetInstanceProcAddr(VkInstance inst
 
 LIBRE_EXPORT PFN_vkVoidFunction VKAPI_CALL vkGetDeviceProcAddr(VkDevice device, const char* pName) {
     return libre::dispatch_device_proc(device, pName);
+}
+
+LIBRE_EXPORT void VKAPI_CALL vkGetPhysicalDeviceProperties(
+        VkPhysicalDevice physicalDevice,
+        VkPhysicalDeviceProperties* pProperties) {
+    pthread_mutex_lock(&libre::g_vk_mutex);
+    if (!libre::g_real_vkGetPhysicalDeviceProperties) {
+        if (!libre::g_real_vkGetInstanceProcAddr) {
+            libre::acquire_vulkan_driver_locked(nullptr);
+        }
+        if (libre::g_real_vkGetInstanceProcAddr) {
+            auto fn = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(
+                libre::g_real_vkGetInstanceProcAddr(VK_NULL_HANDLE, "vkGetPhysicalDeviceProperties"));
+            if (fn && fn != &vkGetPhysicalDeviceProperties &&
+                fn != &libre::hook_vkGetPhysicalDeviceProperties) {
+                libre::g_real_vkGetPhysicalDeviceProperties = fn;
+            }
+        }
+    }
+    pthread_mutex_unlock(&libre::g_vk_mutex);
+    libre::hook_vkGetPhysicalDeviceProperties(physicalDevice, pProperties);
+}
+
+LIBRE_EXPORT void VKAPI_CALL vkGetPhysicalDeviceProperties2(
+        VkPhysicalDevice physicalDevice,
+        VkPhysicalDeviceProperties2* pProperties) {
+    pthread_mutex_lock(&libre::g_vk_mutex);
+    if (!libre::g_real_vkGetPhysicalDeviceProperties2) {
+        if (!libre::g_real_vkGetInstanceProcAddr) {
+            libre::acquire_vulkan_driver_locked(nullptr);
+        }
+        if (libre::g_real_vkGetInstanceProcAddr) {
+            auto fn = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(
+                libre::g_real_vkGetInstanceProcAddr(VK_NULL_HANDLE, "vkGetPhysicalDeviceProperties2"));
+            if (fn && fn != &vkGetPhysicalDeviceProperties2 &&
+                fn != &libre::hook_vkGetPhysicalDeviceProperties2) {
+                libre::g_real_vkGetPhysicalDeviceProperties2 = fn;
+            }
+        }
+    }
+    pthread_mutex_unlock(&libre::g_vk_mutex);
+    libre::hook_vkGetPhysicalDeviceProperties2(physicalDevice, pProperties);
+}
+
+LIBRE_EXPORT void VKAPI_CALL vkGetPhysicalDeviceProperties2KHR(
+        VkPhysicalDevice physicalDevice,
+        VkPhysicalDeviceProperties2* pProperties) {
+    pthread_mutex_lock(&libre::g_vk_mutex);
+    if (!libre::g_real_vkGetPhysicalDeviceProperties2KHR) {
+        if (!libre::g_real_vkGetInstanceProcAddr) {
+            libre::acquire_vulkan_driver_locked(nullptr);
+        }
+        if (libre::g_real_vkGetInstanceProcAddr) {
+            auto fn = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(
+                libre::g_real_vkGetInstanceProcAddr(VK_NULL_HANDLE, "vkGetPhysicalDeviceProperties2KHR"));
+            if (fn && fn != &vkGetPhysicalDeviceProperties2KHR &&
+                fn != &libre::hook_vkGetPhysicalDeviceProperties2KHR) {
+                libre::g_real_vkGetPhysicalDeviceProperties2KHR = fn;
+            }
+        }
+    }
+    pthread_mutex_unlock(&libre::g_vk_mutex);
+    libre::hook_vkGetPhysicalDeviceProperties2KHR(physicalDevice, pProperties);
 }
 
 LIBRE_EXPORT uint32_t libre_get_negotiated_vulkan_version(void) {
