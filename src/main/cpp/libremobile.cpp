@@ -1,4 +1,5 @@
 #include "libremobile_internal.h"
+#include "fsr1_mobile.h"
 #include "shader_cache_prewarm.h"
 
 #include <android/native_window.h>
@@ -160,55 +161,109 @@ void set_gl_compat_env_flags() {
     setenv("allow_glsl_layout_qualifier_on_function_parameters", "true", 0);
     setenv("force_glsl_extensions_warn", "true", 0);
 
-    setenv("MESA_DISK_CACHE_SINGLE_FILE", "1", 0);
-    setenv("MESA_SHADER_CACHE_MAX_SIZE", "512M", 0);
-    setenv("MESA_GLSL_CACHE_MAX_SIZE", "512M", 0);
+    const char* disk_disable = getenv("MESA_DISK_CACHE_DISABLE");
+    const char* shader_disable = getenv("MESA_SHADER_CACHE_DISABLE");
+    bool cache_disabled = (disk_disable && (strcmp(disk_disable, "1") == 0 || strcasecmp(disk_disable, "true") == 0)) ||
+                          (shader_disable && (strcmp(shader_disable, "1") == 0 || strcasecmp(shader_disable, "true") == 0));
+    if (!cache_disabled) {
+        setenv("MESA_DISK_CACHE_SINGLE_FILE", "1", 0);
+        setenv("MESA_SHADER_CACHE_MAX_SIZE", "512M", 0);
+        setenv("MESA_GLSL_CACHE_MAX_SIZE", "512M", 0);
+    }
 
-    setenv("MESA_EXTENSION_OVERRIDE",
-           "+GL_EXT_texture_filter_anisotropic "
-           "+GL_ARB_buffer_storage "
-           "+GL_ARB_clip_control "
-           "+GL_ARB_shader_draw_parameters "
-           "+GL_ARB_direct_state_access "
-           "+GL_ARB_vertex_attrib_binding "
-           "+GL_ARB_multi_bind "
-           "+GL_ARB_gpu_shader5 "
-           "+GL_EXT_clip_cull_distance "
-           "+GL_ARB_shader_storage_buffer_object "
-           "+GL_ARB_compute_shader "
-           "+GL_ARB_explicit_uniform_location "
-           "+GL_ARB_multi_draw_indirect "
-           "+GL_ARB_texture_query_levels "
-           "+GL_ARB_conservative_depth "
-           "+GL_ARB_shader_image_load_store "
-           "+GL_ARB_shading_language_include "
-           "+GL_ARB_polygon_offset_clamp "
-           "+GL_ARB_texture_storage "
-           "+GL_ARB_arrays_of_arrays "
-           "+GL_ARB_clear_texture "
-           "+GL_KHR_debug "
-           "+GL_ARB_debug_output "
-           "+GL_ARB_base_instance "
-           "+GL_ARB_draw_elements_base_vertex "
-           "+GL_ARB_draw_indirect "
-           "+GL_ARB_instanced_arrays "
-           "+GL_ARB_sampler_objects "
-           "+GL_ARB_texture_storage_multisample "
-           "+GL_ARB_depth_buffer_float "
-           "+GL_ARB_framebuffer_sRGB "
-           "+GL_ARB_pixel_buffer_object "
-           "+GL_ARB_texture_buffer_range "
-           "+GL_ARB_vertex_type_2_10_10_10_rev "
-           "+GL_ARB_half_float_vertex "
-           "+GL_ARB_separate_shader_objects "
-           "+GL_ARB_shading_language_420pack "
-           "+GL_ARB_shader_bit_encoding "
-           "+GL_ARB_texture_swizzle "
-           "+GL_ARB_timer_query "
-           "+GL_ARB_get_program_binary "
-           "+GL_ARB_texture_view "
-           "+GL_ARB_enhanced_layouts "
-           "+GL_ARB_ES3_compatibility", 0);
+    if (is_multidraw_disabled_env()) {
+        setenv("MESA_EXTENSION_OVERRIDE",
+               "+GL_EXT_texture_filter_anisotropic "
+               "+GL_ARB_buffer_storage "
+               "+GL_ARB_clip_control "
+               "+GL_ARB_shader_draw_parameters "
+               "+GL_ARB_direct_state_access "
+               "+GL_ARB_vertex_attrib_binding "
+               "+GL_ARB_multi_bind "
+               "+GL_ARB_gpu_shader5 "
+               "+GL_EXT_clip_cull_distance "
+               "+GL_ARB_shader_storage_buffer_object "
+               "+GL_ARB_compute_shader "
+               "+GL_ARB_explicit_uniform_location "
+               "-GL_ARB_multi_draw_indirect "
+               "+GL_ARB_texture_query_levels "
+               "+GL_ARB_conservative_depth "
+               "+GL_ARB_shader_image_load_store "
+               "+GL_ARB_shading_language_include "
+               "+GL_ARB_polygon_offset_clamp "
+               "+GL_ARB_texture_storage "
+               "+GL_ARB_arrays_of_arrays "
+               "+GL_ARB_clear_texture "
+               "+GL_KHR_debug "
+               "+GL_ARB_debug_output "
+               "+GL_ARB_base_instance "
+               "+GL_ARB_draw_elements_base_vertex "
+               "+GL_ARB_draw_indirect "
+               "+GL_ARB_instanced_arrays "
+               "+GL_ARB_sampler_objects "
+               "+GL_ARB_texture_storage_multisample "
+               "+GL_ARB_depth_buffer_float "
+               "+GL_ARB_framebuffer_sRGB "
+               "+GL_ARB_pixel_buffer_object "
+               "+GL_ARB_texture_buffer_range "
+               "+GL_ARB_vertex_type_2_10_10_10_rev "
+               "+GL_ARB_half_float_vertex "
+               "+GL_ARB_separate_shader_objects "
+               "+GL_ARB_shading_language_420pack "
+               "+GL_ARB_shader_bit_encoding "
+               "+GL_ARB_texture_swizzle "
+               "+GL_ARB_timer_query "
+               "+GL_ARB_get_program_binary "
+               "+GL_ARB_texture_view "
+               "+GL_ARB_enhanced_layouts "
+               "+GL_ARB_ES3_compatibility", 0);
+    } else {
+        setenv("MESA_EXTENSION_OVERRIDE",
+               "+GL_EXT_texture_filter_anisotropic "
+               "+GL_ARB_buffer_storage "
+               "+GL_ARB_clip_control "
+               "+GL_ARB_shader_draw_parameters "
+               "+GL_ARB_direct_state_access "
+               "+GL_ARB_vertex_attrib_binding "
+               "+GL_ARB_multi_bind "
+               "+GL_ARB_gpu_shader5 "
+               "+GL_EXT_clip_cull_distance "
+               "+GL_ARB_shader_storage_buffer_object "
+               "+GL_ARB_compute_shader "
+               "+GL_ARB_explicit_uniform_location "
+               "+GL_ARB_multi_draw_indirect "
+               "+GL_ARB_texture_query_levels "
+               "+GL_ARB_conservative_depth "
+               "+GL_ARB_shader_image_load_store "
+               "+GL_ARB_shading_language_include "
+               "+GL_ARB_polygon_offset_clamp "
+               "+GL_ARB_texture_storage "
+               "+GL_ARB_arrays_of_arrays "
+               "+GL_ARB_clear_texture "
+               "+GL_KHR_debug "
+               "+GL_ARB_debug_output "
+               "+GL_ARB_base_instance "
+               "+GL_ARB_draw_elements_base_vertex "
+               "+GL_ARB_draw_indirect "
+               "+GL_ARB_instanced_arrays "
+               "+GL_ARB_sampler_objects "
+               "+GL_ARB_texture_storage_multisample "
+               "+GL_ARB_depth_buffer_float "
+               "+GL_ARB_framebuffer_sRGB "
+               "+GL_ARB_pixel_buffer_object "
+               "+GL_ARB_texture_buffer_range "
+               "+GL_ARB_vertex_type_2_10_10_10_rev "
+               "+GL_ARB_half_float_vertex "
+               "+GL_ARB_separate_shader_objects "
+               "+GL_ARB_shading_language_420pack "
+               "+GL_ARB_shader_bit_encoding "
+               "+GL_ARB_texture_swizzle "
+               "+GL_ARB_timer_query "
+               "+GL_ARB_get_program_binary "
+               "+GL_ARB_texture_view "
+               "+GL_ARB_enhanced_layouts "
+               "+GL_ARB_ES3_compatibility", 0);
+    }
 }
 
 void set_mod_compat_hints(uint32_t mods) {
@@ -278,6 +333,44 @@ void apply_gpu_profile(int isAdreno, int isMali, int isXclipse) {
 
 } // namespace
 
+std::atomic<bool> g_user_settings_logged{false};
+
+bool is_multidraw_disabled_env() {
+    const char* v = getenv("LIBREMOBILE_DISABLE_MULTIDRAW");
+    return v && (strcmp(v, "1") == 0 || strcasecmp(v, "true") == 0);
+}
+
+void log_user_settings_once(bool force_log) {
+    bool expected = false;
+    if (!force_log && !g_user_settings_logged.compare_exchange_strong(
+            expected, true, std::memory_order_acq_rel, std::memory_order_relaxed)) {
+        return;
+    }
+    if (force_log) {
+        g_user_settings_logged.store(true, std::memory_order_release);
+    }
+    const char* gl_override = getenv("LIBREMOBILE_GL_VERSION_OVERRIDE");
+    if (!gl_override || gl_override[0] == '\0') {
+        gl_override = getenv("MESA_GL_VERSION_OVERRIDE");
+    }
+    if (!gl_override || gl_override[0] == '\0') {
+        gl_override = "auto";
+    }
+    bool disable_md = is_multidraw_disabled_env();
+    Fsr1Config fsr = fsr1_read_config_from_env();
+    bool glsl_prec = (g_capability_mask.load(std::memory_order_acquire) & CAP_AUTO_GLSL_PRECISION) != 0;
+    const char* sf_env = getenv("MESA_DISK_CACHE_SINGLE_FILE");
+    const char* dis_env = getenv("MESA_DISK_CACHE_DISABLE");
+    const char* sdis_env = getenv("MESA_SHADER_CACHE_DISABLE");
+    bool cache_disabled = (dis_env && (strcmp(dis_env, "1") == 0 || strcasecmp(dis_env, "true") == 0)) ||
+                          (sdis_env && (strcmp(sdis_env, "1") == 0 || strcasecmp(sdis_env, "true") == 0));
+    bool single_file = !cache_disabled &&
+                       (!sf_env || sf_env[0] == '\0' || strcmp(sf_env, "1") == 0 || strcasecmp(sf_env, "true") == 0);
+    LOGI("gl_override=%s, disable_multidraw=%d, fsr1=%d, sharpness=%.2f, scale=%d%%, glsl_precision=%d, single_file_cache=%d",
+         gl_override, disable_md ? 1 : 0, fsr.enabled ? 1 : 0, fsr.sharpness,
+         fsr.scale_percent, glsl_prec ? 1 : 0, single_file ? 1 : 0);
+}
+
 bool detect_is_flagship_adreno() {
     uint16_t soc_id = read_soc_id();
     if (soc_id > 0 && id_in_array(soc_id, kFlagshipSocIds, kFlagshipSocCount)) {
@@ -313,6 +406,7 @@ void* acquire_mojoexec_vulkan_handle() {
 __attribute__((constructor))
 void libre_on_library_load() {
     LibreMobile_InitCapabilitiesFromEnv();
+    log_user_settings_once(false);
     start_shader_cache_prewarm();
     ensure_perf_mods_scanned_before_init();
     uint32_t mods = __atomic_load_n(&active_perf_mods, __ATOMIC_ACQUIRE);
@@ -343,6 +437,7 @@ void libre_on_library_load() {
 
 __attribute__((destructor))
 void libre_on_library_unload() {
+    fsr1_reset_state();
     stop_background_affinity_worker();
     stop_shader_cache_prewarm();
 }
@@ -366,18 +461,25 @@ LIBRE_EXPORT uint64_t LibreMobile_GetActiveCapabilities(void) {
 }
 
 LIBRE_EXPORT uint64_t LibreMobile_InitCapabilitiesFromEnv(void) {
+    uint64_t caps = libre::g_capability_mask.load(std::memory_order_acquire);
     const char* mask_env = getenv("LIBREMOBILE_CAP_MASK");
     if (mask_env && mask_env[0] != '\0') {
         char* endptr = nullptr;
         unsigned long long parsed = strtoull(mask_env, &endptr, 0);
         if (endptr != mask_env) {
-            uint64_t prev = libre::g_capability_mask.load(std::memory_order_acquire);
-            uint64_t merged = prev | static_cast<uint64_t>(parsed);
-            libre::g_capability_mask.store(merged, std::memory_order_release);
-            return merged;
+            caps |= static_cast<uint64_t>(parsed);
         }
     }
-    return libre::g_capability_mask.load(std::memory_order_acquire);
+    const char* prec_env = getenv("LIBREMOBILE_GLSL_PRECISION");
+    if (prec_env && prec_env[0] != '\0') {
+        if (strcmp(prec_env, "0") == 0 || strcasecmp(prec_env, "false") == 0) {
+            caps &= ~CAP_AUTO_GLSL_PRECISION;
+        } else if (strcmp(prec_env, "1") == 0 || strcasecmp(prec_env, "true") == 0) {
+            caps |= CAP_AUTO_GLSL_PRECISION;
+        }
+    }
+    libre::g_capability_mask.store(caps, std::memory_order_release);
+    return caps;
 }
 
 LIBRE_EXPORT void libre_setup_mod_compat(void) {
@@ -474,6 +576,7 @@ Java_git_artdeell_mojo_game_renderer_impl_LibreMobileRenderSpec_nativeSetupMobil
     }
 
     uint64_t active_caps = LibreMobile_InitCapabilitiesFromEnv();
+    libre::log_user_settings_once(true);
     uint32_t mods = __atomic_load_n(&active_perf_mods, __ATOMIC_ACQUIRE);
     LOGI("Activating LibreMobile Engine v%s (Adreno=%d, Mali=%d, Xclipse=%d, mods=0x%x, caps=0x%llx)",
          LIBRE_MOBILE_VERSION_STR, isAdreno, isMali, isXclipse, mods,

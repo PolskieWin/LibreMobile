@@ -8,6 +8,7 @@ add_library(remobile SHARED
     src/main/cpp/vulkan_fastpath.cpp
     src/main/cpp/sodium_gl_bridge.cpp
     src/main/cpp/perf_memory_tuning.cpp
+    src/main/cpp/fsr1_mobile.cpp
     src/main/cpp/glsl_patcher.cpp
     src/main/cpp/shader_cache_prewarm.cpp
 )

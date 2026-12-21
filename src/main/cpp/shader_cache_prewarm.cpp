@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -161,6 +162,12 @@ void* prewarm_worker(void*) {
 } // namespace
 
 void start_shader_cache_prewarm() {
+    const char* disk_disable = getenv("MESA_DISK_CACHE_DISABLE");
+    const char* shader_disable = getenv("MESA_SHADER_CACHE_DISABLE");
+    if ((disk_disable && (strcmp(disk_disable, "1") == 0 || strcasecmp(disk_disable, "true") == 0)) ||
+        (shader_disable && (strcmp(shader_disable, "1") == 0 || strcasecmp(shader_disable, "true") == 0))) {
+        return;
+    }
     bool expected = false;
     if (!g_prewarm_started.compare_exchange_strong(
             expected, true, std::memory_order_acq_rel, std::memory_order_relaxed)) {

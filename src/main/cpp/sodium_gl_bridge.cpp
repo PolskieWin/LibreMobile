@@ -1,4 +1,5 @@
 #include "libremobile_internal.h"
+#include "fsr1_mobile.h"
 #include "glsl_patcher.h"
 #include "shader_cache_prewarm.h"
 
@@ -149,6 +150,12 @@ using PFNGLMULTIDRAWELEMENTSINDIRECTPROC = void (*)(GLenum, GLenum, const void*,
 using PFNGLMULTIDRAWARRAYSINDIRECTPROC = void (*)(GLenum, const void*, GLsizei, GLsizei);
 using PFNGLDRAWELEMENTSINDIRECTPROC = void (*)(GLenum, GLenum, const void*);
 using PFNGLDRAWARRAYSINDIRECTPROC = void (*)(GLenum, const void*);
+using PFNGLDRAWELEMENTSPROC = void (*)(GLenum, GLsizei, GLenum, const void*);
+using PFNGLDRAWARRAYSPROC = void (*)(GLenum, GLint, GLsizei);
+using PFNGLDRAWELEMENTSBASEVERTEXPROC = void (*)(GLenum, GLsizei, GLenum, const void*, GLint);
+using PFNGLMULTIDRAWELEMENTSPROC = void (*)(GLenum, const GLsizei*, GLenum, const void* const*, GLsizei);
+using PFNGLMULTIDRAWARRAYSPROC = void (*)(GLenum, const GLint*, const GLsizei*, GLsizei);
+using PFNGLMULTIDRAWELEMENTSBASEVERTEXPROC = void (*)(GLenum, const GLsizei*, GLenum, const void* const*, GLsizei, const GLint*);
 using PFNGLFLUSHPROC = void (*)(void);
 using PFNGLFINISHPROC = void (*)(void);
 using PFNGLCLEARPROC = void (*)(GLbitfield);
@@ -259,6 +266,12 @@ PFNGLMULTIDRAWELEMENTSINDIRECTPROC g_real_glMultiDrawElementsIndirect = nullptr;
 PFNGLMULTIDRAWARRAYSINDIRECTPROC g_real_glMultiDrawArraysIndirect = nullptr;
 PFNGLDRAWELEMENTSINDIRECTPROC g_real_glDrawElementsIndirect = nullptr;
 PFNGLDRAWARRAYSINDIRECTPROC g_real_glDrawArraysIndirect = nullptr;
+PFNGLDRAWELEMENTSPROC g_real_glDrawElements = nullptr;
+PFNGLDRAWARRAYSPROC g_real_glDrawArrays = nullptr;
+PFNGLDRAWELEMENTSBASEVERTEXPROC g_real_glDrawElementsBaseVertex = nullptr;
+PFNGLMULTIDRAWELEMENTSPROC g_real_glMultiDrawElements = nullptr;
+PFNGLMULTIDRAWARRAYSPROC g_real_glMultiDrawArrays = nullptr;
+PFNGLMULTIDRAWELEMENTSBASEVERTEXPROC g_real_glMultiDrawElementsBaseVertex = nullptr;
 PFNGLFLUSHPROC g_real_glFlush = nullptr;
 PFNGLFINISHPROC g_real_glFinish = nullptr;
 PFNGLCLEARPROC g_real_glClear = nullptr;
@@ -460,6 +473,7 @@ constexpr size_t kRequiredModExtCount = sizeof(kRequiredModExts) / sizeof(kRequi
 const char* g_missing_exts[kRequiredModExtCount];
 size_t g_missing_ext_count = 0;
 GLint g_cached_real_ext_count = -1;
+GLint g_masked_mdi_index = -1;
 char* g_cached_ext_str = nullptr;
 char* g_fallback_ext_str = nullptr;
 
@@ -932,6 +946,12 @@ void refresh_egl_handles() {
         __atomic_store_n(&g_real_glMultiDrawArraysIndirect, nullptr, __ATOMIC_RELEASE);
         __atomic_store_n(&g_real_glDrawElementsIndirect, nullptr, __ATOMIC_RELEASE);
         __atomic_store_n(&g_real_glDrawArraysIndirect, nullptr, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_real_glDrawElements, nullptr, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_real_glDrawArrays, nullptr, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_real_glDrawElementsBaseVertex, nullptr, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_real_glMultiDrawElements, nullptr, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_real_glMultiDrawArrays, nullptr, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_real_glMultiDrawElementsBaseVertex, nullptr, __ATOMIC_RELEASE);
         __atomic_store_n(&g_real_glFinish, nullptr, __ATOMIC_RELEASE);
         __atomic_store_n(&g_real_glReadPixels, nullptr, __ATOMIC_RELEASE);
         __atomic_store_n(&g_real_glPixelStorei, nullptr, __ATOMIC_RELEASE);
@@ -1006,6 +1026,7 @@ void refresh_egl_handles() {
         // Intentionally do not free the prior g_cached_ext_str in case a caller retains the pointer.
         pthread_mutex_lock(&g_ext_mutex);
         g_cached_real_ext_count = -1;
+        g_masked_mdi_index = -1;
         g_missing_ext_count = 0;
         g_cached_ext_str = nullptr;
         pthread_mutex_unlock(&g_ext_mutex);
@@ -1022,6 +1043,7 @@ void init_gl_pointers_internal() {
         return;
     }
 
+    log_user_settings_once(false);
     start_shader_cache_prewarm();
     refresh_egl_handles();
 
@@ -1289,13 +1311,18 @@ void resolve_sodium_gl_procs_locked() {
             g_allow_buffer_storage_ext = false;
             LOGW("Driver lacks glBufferStorage/glBufferStorageEXT; masking GL_ARB_buffer_storage");
         }
-        if (g_quirks_probed && !has_mdi_proc) {
+        bool disable_multidraw = is_multidraw_disabled_env();
+        if (disable_multidraw) {
+            g_allow_mdi_ext = false;
+            LOGI("LIBREMOBILE_DISABLE_MULTIDRAW=1; masking GL_ARB_multi_draw_indirect and forcing single-draw fallbacks");
+        } else if (g_quirks_probed && !has_mdi_proc) {
             g_allow_mdi_ext = false;
             LOGW("Driver lacks MDI procs; masking GL_ARB_multi_draw_indirect");
         }
         g_allow_fd_interop_exts = has_mem_fd_proc || ((mods & MOD_VOXY) && !is_mobileglues_active());
 
-        bool emulate_mdi = is_truthy_env(getenv("LIBRE_SODIUM_EMULATE_MDI")) ||
+        bool emulate_mdi = disable_multidraw ||
+                           is_truthy_env(getenv("LIBRE_SODIUM_EMULATE_MDI")) ||
                            (!g_real_glMultiDrawElementsIndirect && g_real_glDrawElementsIndirect);
         __atomic_store_n(&g_quirk_emulate_mdi, emulate_mdi, __ATOMIC_RELEASE);
 
@@ -1615,10 +1642,123 @@ void guarded_glMultiDrawArraysIndirect(GLenum mode, const void* indirect,
     }
 }
 
+void guarded_glMultiDrawElements(GLenum mode, const GLsizei* count, GLenum type,
+                                 const void* const* indices, GLsizei drawcount) {
+    if (!count || !indices || drawcount <= 0) return;
+    if (!is_multidraw_disabled_env()) {
+        auto md_fn = __atomic_load_n(&g_real_glMultiDrawElements, __ATOMIC_ACQUIRE);
+        if (!md_fn) {
+            auto r = reinterpret_cast<PFNGLMULTIDRAWELEMENTSPROC>(resolve_real_gl_sym("glMultiDrawElements"));
+            if (r && r != &guarded_glMultiDrawElements) {
+                __atomic_store_n(&g_real_glMultiDrawElements, r, __ATOMIC_RELEASE);
+                md_fn = r;
+            }
+        }
+        if (md_fn) {
+            md_fn(mode, count, type, indices, drawcount);
+            return;
+        }
+    }
+    auto fn = __atomic_load_n(&g_real_glDrawElements, __ATOMIC_ACQUIRE);
+    if (!fn) {
+        auto r = reinterpret_cast<PFNGLDRAWELEMENTSPROC>(resolve_real_gl_sym("glDrawElements"));
+        if (r) {
+            __atomic_store_n(&g_real_glDrawElements, r, __ATOMIC_RELEASE);
+            fn = r;
+        }
+    }
+    if (!fn) return;
+    for (GLsizei i = 0; i < drawcount; ++i) {
+        if (count[i] > 0) fn(mode, count[i], type, indices[i]);
+    }
+}
+
+void guarded_glMultiDrawArrays(GLenum mode, const GLint* first, const GLsizei* count, GLsizei drawcount) {
+    if (!first || !count || drawcount <= 0) return;
+    if (!is_multidraw_disabled_env()) {
+        auto md_fn = __atomic_load_n(&g_real_glMultiDrawArrays, __ATOMIC_ACQUIRE);
+        if (!md_fn) {
+            auto r = reinterpret_cast<PFNGLMULTIDRAWARRAYSPROC>(resolve_real_gl_sym("glMultiDrawArrays"));
+            if (r && r != &guarded_glMultiDrawArrays) {
+                __atomic_store_n(&g_real_glMultiDrawArrays, r, __ATOMIC_RELEASE);
+                md_fn = r;
+            }
+        }
+        if (md_fn) {
+            md_fn(mode, first, count, drawcount);
+            return;
+        }
+    }
+    auto fn = __atomic_load_n(&g_real_glDrawArrays, __ATOMIC_ACQUIRE);
+    if (!fn) {
+        auto r = reinterpret_cast<PFNGLDRAWARRAYSPROC>(resolve_real_gl_sym("glDrawArrays"));
+        if (r) {
+            __atomic_store_n(&g_real_glDrawArrays, r, __ATOMIC_RELEASE);
+            fn = r;
+        }
+    }
+    if (!fn) return;
+    for (GLsizei i = 0; i < drawcount; ++i) {
+        if (count[i] > 0) fn(mode, first[i], count[i]);
+    }
+}
+
+void guarded_glMultiDrawElementsBaseVertex(GLenum mode, const GLsizei* count, GLenum type,
+                                           const void* const* indices, GLsizei drawcount,
+                                           const GLint* basevertex) {
+    if (!count || !indices || drawcount <= 0) return;
+    if (!is_multidraw_disabled_env()) {
+        auto md_fn = __atomic_load_n(&g_real_glMultiDrawElementsBaseVertex, __ATOMIC_ACQUIRE);
+        if (!md_fn) {
+            auto r = reinterpret_cast<PFNGLMULTIDRAWELEMENTSBASEVERTEXPROC>(resolve_real_gl_sym("glMultiDrawElementsBaseVertex"));
+            if (r && r != &guarded_glMultiDrawElementsBaseVertex) {
+                __atomic_store_n(&g_real_glMultiDrawElementsBaseVertex, r, __ATOMIC_RELEASE);
+                md_fn = r;
+            }
+        }
+        if (md_fn) {
+            md_fn(mode, count, type, indices, drawcount, basevertex);
+            return;
+        }
+    }
+    if (basevertex) {
+        auto bv_fn = __atomic_load_n(&g_real_glDrawElementsBaseVertex, __ATOMIC_ACQUIRE);
+        if (!bv_fn) {
+            auto r = reinterpret_cast<PFNGLDRAWELEMENTSBASEVERTEXPROC>(resolve_real_gl_sym("glDrawElementsBaseVertex"));
+            if (r) {
+                __atomic_store_n(&g_real_glDrawElementsBaseVertex, r, __ATOMIC_RELEASE);
+                bv_fn = r;
+            }
+        }
+        if (bv_fn) {
+            for (GLsizei i = 0; i < drawcount; ++i) {
+                if (count[i] > 0) bv_fn(mode, count[i], type, indices[i], basevertex[i]);
+            }
+            return;
+        }
+    }
+    auto fn = __atomic_load_n(&g_real_glDrawElements, __ATOMIC_ACQUIRE);
+    if (!fn) {
+        auto r = reinterpret_cast<PFNGLDRAWELEMENTSPROC>(resolve_real_gl_sym("glDrawElements"));
+        if (r) {
+            __atomic_store_n(&g_real_glDrawElements, r, __ATOMIC_RELEASE);
+            fn = r;
+        }
+    }
+    if (!fn) return;
+    for (GLsizei i = 0; i < drawcount; ++i) {
+        if (count[i] > 0) fn(mode, count[i], type, indices[i]);
+    }
+}
+
+void* fsr1_resolve_gl_sym(const char* name) {
+    return resolve_real_gl_sym(name);
+}
+
 bool is_extension_permitted(const char* ext) {
     if (!ext) return false;
     if (strcmp(ext, "GL_ARB_buffer_storage") == 0) return g_allow_buffer_storage_ext;
-    if (strcmp(ext, "GL_ARB_multi_draw_indirect") == 0) return g_allow_mdi_ext;
+    if (strcmp(ext, "GL_ARB_multi_draw_indirect") == 0) return g_allow_mdi_ext && !is_multidraw_disabled_env();
     if (strncmp(ext, "GL_EXT_memory_object", 20) == 0 ||
         strncmp(ext, "GL_EXT_semaphore", 16) == 0) {
         return g_allow_fd_interop_exts;
@@ -2058,6 +2198,7 @@ bool query_proxy_tex_param(GLenum target, GLint level, GLenum pname, GLint* out_
 }
 
 char* build_merged_extensions_string(const char* base_exts) {
+    bool hide_mdi = is_multidraw_disabled_env() || !g_allow_mdi_ext;
     size_t base_len = base_exts ? strlen(base_exts) : 0;
     size_t extra_len = 0;
     for (size_t i = 0; i < kRequiredModExtCount; ++i) {
@@ -2070,8 +2211,28 @@ char* build_merged_extensions_string(const char* base_exts) {
     if (!out) return nullptr;
     out[0] = '\0';
     if (base_len > 0) {
-        memcpy(out, base_exts, base_len);
-        out[base_len] = '\0';
+        if (!hide_mdi) {
+            memcpy(out, base_exts, base_len);
+            out[base_len] = '\0';
+        } else {
+            // Copy base extensions while stripping GL_ARB_multi_draw_indirect
+            size_t wp = 0;
+            const char* p = base_exts;
+            while (*p != '\0') {
+                while (*p == ' ' || *p == '\t') ++p;
+                if (*p == '\0') break;
+                const char* start = p;
+                while (*p != '\0' && *p != ' ' && *p != '\t') ++p;
+                size_t tok_len = static_cast<size_t>(p - start);
+                if (tok_len == 26 && memcmp(start, "GL_ARB_multi_draw_indirect", 26) == 0) {
+                    continue;
+                }
+                if (wp > 0) out[wp++] = ' ';
+                memcpy(out + wp, start, tok_len);
+                wp += tok_len;
+            }
+            out[wp] = '\0';
+        }
     }
     for (size_t i = 0; i < kRequiredModExtCount; ++i) {
         if (!is_extension_permitted(kRequiredModExts[i])) continue;
@@ -2084,6 +2245,7 @@ char* build_merged_extensions_string(const char* base_exts) {
 }
 
 void compute_missing_exts_locked(GLint real_count) {
+    bool hide_mdi = is_multidraw_disabled_env() || !g_allow_mdi_ext;
     auto glgsi = __atomic_load_n(&g_real_glGetStringi, __ATOMIC_ACQUIRE);
     if (real_count <= 0 || !glgsi) {
         size_t missing = 0;
@@ -2093,6 +2255,7 @@ void compute_missing_exts_locked(GLint real_count) {
             }
         }
         g_missing_ext_count = missing;
+        g_masked_mdi_index = -1;
         g_cached_real_ext_count = real_count;
         return;
     }
@@ -2101,10 +2264,14 @@ void compute_missing_exts_locked(GLint real_count) {
 
     bool present[kRequiredModExtCount];
     memset(present, 0, sizeof(present));
+    GLint mdi_idx = -1;
 
     for (GLint i = 0; i < real_count; ++i) {
         const char* ext = reinterpret_cast<const char*>(glgsi(kGlExtensions, i));
         if (!ext) continue;
+        if (hide_mdi && strcmp(ext, "GL_ARB_multi_draw_indirect") == 0) {
+            mdi_idx = i;
+        }
         for (size_t j = 0; j < kRequiredModExtCount; ++j) {
             if (!present[j] && strcmp(ext, kRequiredModExts[j]) == 0) {
                 present[j] = true;
@@ -2119,6 +2286,7 @@ void compute_missing_exts_locked(GLint real_count) {
         }
     }
     g_missing_ext_count = missing;
+    g_masked_mdi_index = mdi_idx;
     g_cached_real_ext_count = real_count;
 }
 
@@ -2184,10 +2352,15 @@ void configure_sodium_gl_backend(int isAdreno, int isMali, int isXclipse) {
     setenv("glsl_zero_init", "false", 0);
     setenv("mesa_glthread", is_truthy_env(getenv("LIBRE_GLTHREAD")) ? "true" : "false", 0);
     const char* default_cache_size = (isXclipse && !use_mobileglues) ? "1024M" : "512M";
-    setenv("MESA_DISK_CACHE_SINGLE_FILE", "1", 0);
-    setenv("MESA_SHADER_CACHE_MAX_SIZE", default_cache_size, 0);
-    setenv("MESA_GLSL_CACHE_MAX_SIZE", default_cache_size, 0);
-    setenv("MESA_SHADER_CACHE_DISABLE", "false", 0);
+    const char* disk_disable = getenv("MESA_DISK_CACHE_DISABLE");
+    const char* shader_disable = getenv("MESA_SHADER_CACHE_DISABLE");
+    bool cache_disabled = is_truthy_env(disk_disable) || is_truthy_env(shader_disable);
+    if (!cache_disabled) {
+        setenv("MESA_DISK_CACHE_SINGLE_FILE", "1", 0);
+        setenv("MESA_SHADER_CACHE_MAX_SIZE", default_cache_size, 0);
+        setenv("MESA_GLSL_CACHE_MAX_SIZE", default_cache_size, 0);
+        setenv("MESA_SHADER_CACHE_DISABLE", "false", 0);
+    }
     if (isMali) {
         __atomic_store_n(&g_is_mali_gpu, true, __ATOMIC_RELEASE);
     }
@@ -2353,13 +2526,17 @@ LIBRE_EXPORT const unsigned char* libre_glGetStringi(unsigned int name, int inde
         }
         if (real_count < 0) real_count = 0;
 
-        if (glgsi && index < real_count) {
-            return glgsi(name, index);
-        }
-
         pthread_mutex_lock(&libre::g_ext_mutex);
         libre::compute_missing_exts_locked(real_count);
-        size_t extra_idx = static_cast<size_t>(index - real_count);
+        libre::GLint masked_idx = libre::g_masked_mdi_index;
+        libre::GLint visible_real_count = real_count - (masked_idx >= 0 ? 1 : 0);
+        if (glgsi && index < visible_real_count) {
+            libre::GLint raw_index = (masked_idx >= 0 && index >= masked_idx) ? (index + 1) : index;
+            pthread_mutex_unlock(&libre::g_ext_mutex);
+            return glgsi(name, raw_index);
+        }
+
+        size_t extra_idx = static_cast<size_t>(index - visible_real_count);
         const char* ext = (extra_idx < libre::g_missing_ext_count) ? libre::g_missing_exts[extra_idx] : nullptr;
         pthread_mutex_unlock(&libre::g_ext_mutex);
 
@@ -2396,7 +2573,8 @@ LIBRE_EXPORT void libre_glGetIntegerv(unsigned int pname, int* params) {
         libre::GLint real_count = *params > 0 ? *params : 0;
         pthread_mutex_lock(&libre::g_ext_mutex);
         libre::compute_missing_exts_locked(real_count);
-        *params = real_count + static_cast<libre::GLint>(libre::g_missing_ext_count);
+        libre::GLint visible_real = real_count - (libre::g_masked_mdi_index >= 0 ? 1 : 0);
+        *params = visible_real + static_cast<libre::GLint>(libre::g_missing_ext_count);
         pthread_mutex_unlock(&libre::g_ext_mutex);
         return;
     }
@@ -2904,6 +3082,17 @@ LIBRE_EXPORT void* libre_eglGetProcAddress(const char* procname) {
         pthread_mutex_unlock(&libre::g_proc_mutex);
         if (available) return reinterpret_cast<void*>(&libre::guarded_glMultiDrawArraysIndirect);
     }
+    if (libre::is_multidraw_disabled_env()) {
+        if (strcmp(procname, "glMultiDrawElements") == 0) {
+            return reinterpret_cast<void*>(&libre::guarded_glMultiDrawElements);
+        }
+        if (strcmp(procname, "glMultiDrawArrays") == 0) {
+            return reinterpret_cast<void*>(&libre::guarded_glMultiDrawArrays);
+        }
+        if (strcmp(procname, "glMultiDrawElementsBaseVertex") == 0) {
+            return reinterpret_cast<void*>(&libre::guarded_glMultiDrawElementsBaseVertex);
+        }
+    }
     if (strcmp(procname, "eglSwapBuffers") == 0) {
         return reinterpret_cast<void*>(&eglSwapBuffers);
     }
@@ -3003,6 +3192,20 @@ LIBRE_EXPORT void* glXGetProcAddressARB(const unsigned char* procname) {
 
 LIBRE_EXPORT EGLBoolean eglSwapBuffers(EGLDisplay dpy, EGLSurface surf) {
     libre::report_adpf_swap_internal();
+    if (!libre::is_vulkanmod_bypass_active() && __atomic_load_n(&libre::g_libre_mobile_active, __ATOMIC_ACQUIRE)) {
+        EGLint surf_w = 0;
+        EGLint surf_h = 0;
+        if (dpy != EGL_NO_DISPLAY && surf != EGL_NO_SURFACE) {
+            auto qs = libre::resolve_egl_entry("eglQuerySurface", reinterpret_cast<libre::PFNEGLQUERYSURFACEPROC>(&eglQuerySurface));
+            if (qs) {
+                qs(dpy, surf, EGL_WIDTH, &surf_w);
+                qs(dpy, surf, EGL_HEIGHT, &surf_h);
+            }
+        }
+        uint32_t epoch = __atomic_load_n(&libre::g_gl_state_epoch, __ATOMIC_ACQUIRE);
+        bool is_desktop = __atomic_load_n(&libre::g_backend_is_desktop_gl, __ATOMIC_ACQUIRE);
+        libre::fsr1_run_before_swap(surf_w, surf_h, epoch, is_desktop, libre::fsr1_resolve_gl_sym);
+    }
     libre::tbdr_invalidate_default_depth_stencil();
     auto fn = __atomic_load_n(&libre::g_real_eglSwapBuffers, __ATOMIC_ACQUIRE);
     if (!fn) {
