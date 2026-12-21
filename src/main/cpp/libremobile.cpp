@@ -239,8 +239,11 @@ void apply_gpu_profile(int isAdreno, int isMali, int isXclipse) {
         LOGI("Configuring Samsung Xclipse profile (present=%s)", present_mode);
         unsetenv("FD_DEV_FEATURES");
         unsetenv("TU_DEBUG");
+        unsetenv("ZINK_DEBUG");
+        unsetenv("RADV_DEBUG");
         setenv("MESA_VK_WSI_PRESENT_MODE", present_mode, 0);
-        setenv("RADV_DEBUG", "nocompact", 0);
+        setenv("MESA_SHADER_CACHE_MAX_SIZE", "1024M", 0);
+        setenv("MESA_GLSL_CACHE_MAX_SIZE", "1024M", 0);
     } else {
         unsetenv("FD_DEV_FEATURES");
         unsetenv("TU_DEBUG");
@@ -313,6 +316,7 @@ void libre_on_library_load() {
 
 __attribute__((destructor))
 void libre_on_library_unload() {
+    stop_background_affinity_worker();
     stop_shader_cache_prewarm();
 }
 

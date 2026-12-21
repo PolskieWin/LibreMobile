@@ -57,6 +57,12 @@ void libre_glGetTexLevelParameteriv(unsigned int target, int level, unsigned int
 void glGetTexLevelParameteriv(unsigned int target, int level, unsigned int pname, int* params);
 void libre_glGetTexLevelParameterfv(unsigned int target, int level, unsigned int pname, float* params);
 void glGetTexLevelParameterfv(unsigned int target, int level, unsigned int pname, float* params);
+void libre_glBindFramebuffer(unsigned int target, unsigned int framebuffer);
+void glBindFramebuffer(unsigned int target, unsigned int framebuffer);
+void libre_glDeleteFramebuffers(int n, const unsigned int* framebuffers);
+void glDeleteFramebuffers(int n, const unsigned int* framebuffers);
+void libre_glPopAttrib(void);
+void glPopAttrib(void);
 void libre_glShaderSource(unsigned int shader, int count, const char* const* string, const int* length);
 void glShaderSource(unsigned int shader, int count, const char* const* string, const int* length);
 void libre_start_shader_cache_prewarm(void);

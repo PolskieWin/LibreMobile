@@ -37,6 +37,7 @@ constexpr unsigned int kGlAliasedLineWidthRange = 0x846E;
 constexpr unsigned int kGlShaderType = 0x8B4F;
 constexpr unsigned int kGlFragmentShader = 0x8B30;
 constexpr unsigned int kGlFramebuffer = 0x8D40;
+constexpr unsigned int kGlDrawFramebuffer = 0x8CA9;
 constexpr unsigned int kGlDrawFramebufferBinding = 0x8CA6;
 constexpr unsigned int kGlDepth = 0x1801;
 constexpr unsigned int kGlStencil = 0x1802;
@@ -162,6 +163,9 @@ using PFNGLTEXIMAGE2DPROC = void (*)(GLenum, GLint, GLint, GLsizei, GLsizei, GLi
 using PFNGLTEXIMAGE3DPROC = void (*)(GLenum, GLint, GLint, GLsizei, GLsizei, GLsizei, GLint, GLenum, GLenum, const void*);
 using PFNGLGETTEXLEVELPARAMETERIVPROC = void (*)(GLenum, GLint, GLenum, GLint*);
 using PFNGLGETTEXLEVELPARAMETERFVPROC = void (*)(GLenum, GLint, GLenum, GLfloat*);
+using PFNGLBINDFRAMEBUFFERPROC = void (*)(GLenum, GLuint);
+using PFNGLDELETEFRAMEBUFFERSPROC = void (*)(GLsizei, const GLuint*);
+using PFNGLPOPATTRIBPROC = void (*)(void);
 
 using PFNEGLGETDISPLAYPROC = EGLDisplay (*)(EGLNativeDisplayType);
 using PFNEGLGETPLATFORMDISPLAYPROC = EGLDisplay (*)(EGLenum, void*, const EGLAttrib*);
@@ -280,7 +284,59 @@ PFNGLTEXIMAGE2DPROC g_real_glTexImage2D = nullptr;
 PFNGLTEXIMAGE3DPROC g_real_glTexImage3D = nullptr;
 PFNGLGETTEXLEVELPARAMETERIVPROC g_real_glGetTexLevelParameteriv = nullptr;
 PFNGLGETTEXLEVELPARAMETERFVPROC g_real_glGetTexLevelParameterfv = nullptr;
+PFNGLBINDFRAMEBUFFERPROC g_real_glBindFramebuffer = nullptr;
+PFNGLDELETEFRAMEBUFFERSPROC g_real_glDeleteFramebuffers = nullptr;
+PFNGLPOPATTRIBPROC g_real_glPopAttrib = nullptr;
 bool g_is_mali_gpu = false;
+bool g_is_adreno_gpu = false;
+bool g_is_xclipse_gpu = false;
+bool g_allow_glfinish = false;
+bool g_backend_is_desktop_gl = false;
+int g_vk_bypass_cached = -1;
+
+uint32_t g_gl_state_epoch = 1;
+thread_local uint32_t t_cap_epoch = 0;
+thread_local uint32_t t_cap_known = 0;
+thread_local uint32_t t_cap_enabled = 0;
+thread_local GLuint t_bound_draw_fbo = 0;
+thread_local bool t_draw_fbo_tracked = false;
+
+int cap_shadow_bit(GLenum cap) {
+    // Non-indexed global enable/disable capabilities only.
+    // GL_BLEND and GL_SCISSOR_TEST are intentionally excluded because
+    // glEnablei/glDisablei can modify them per draw buffer / viewport.
+    switch (cap) {
+        case kGlCullFace:                   return 0;
+        case kGlDepthTest:                  return 1;
+        case kGlDither:                     return 2;
+        case kGlPolygonOffsetFill:          return 3;
+        case kGlPrimitiveRestartFixedIndex: return 4;
+        case kGlRasterizerDiscard:          return 5;
+        case kGlSampleAlphaToCoverage:      return 6;
+        case kGlSampleCoverage:             return 7;
+        case kGlSampleMask:                 return 8;
+        case kGlStencilTest:                return 9;
+        case kGlPrimitiveRestart:
+            return __atomic_load_n(&g_backend_is_desktop_gl, __ATOMIC_ACQUIRE) ? 10 : 4;
+        case kGlFramebufferSrgb:            return 11;
+        case kGlDepthClamp:                 return 12;
+        case kGlColorLogicOp:               return 13;
+        case kGlProgramPointSize:           return 14;
+        case kGlTextureCubeMapSeamless:     return 15;
+        case kGlMultisample:                return 16;
+        case kGlLineSmooth:                 return 17;
+        default:                            return -1;
+    }
+}
+
+void sync_cap_shadow_epoch() {
+    uint32_t epoch = __atomic_load_n(&g_gl_state_epoch, __ATOMIC_ACQUIRE);
+    if (t_cap_epoch != epoch) {
+        t_cap_epoch = epoch;
+        t_cap_known = 0;
+        t_cap_enabled = 0;
+    }
+}
 
 struct GlBackendCaps {
     bool is_gles;
@@ -413,11 +469,17 @@ bool is_vulkanmod_bypass_active() {
     if ((mods & MOD_VULKANMOD) && !(mods & (MOD_SODIUM | MOD_IRIS))) {
         return true;
     }
+    int cached = __atomic_load_n(&g_vk_bypass_cached, __ATOMIC_ACQUIRE);
+    if (cached >= 0) return cached != 0;
+    bool bypass = false;
     if (is_native_vulkan_api_env() && !(mods & MOD_IRIS)) {
-        return true;
+        bypass = true;
+    } else {
+        const char* active_vm = getenv("LIBRE_VULKANMOD_ICD_BYPASS");
+        bypass = active_vm && (strcmp(active_vm, "1") == 0 || strcasecmp(active_vm, "true") == 0);
     }
-    const char* active_vm = getenv("LIBRE_VULKANMOD_ICD_BYPASS");
-    return active_vm && (strcmp(active_vm, "1") == 0 || strcasecmp(active_vm, "true") == 0);
+    __atomic_store_n(&g_vk_bypass_cached, bypass ? 1 : 0, __ATOMIC_RELEASE);
+    return bypass;
 }
 
 bool is_truthy_env(const char* val) {
@@ -531,20 +593,35 @@ void refresh_egl_handles() {
     pthread_mutex_lock(&g_proc_mutex);
     if (handle != g_current_egl_handle) {
         g_current_egl_handle = handle;
+        g_quirks_probed = false;
+        __atomic_store_n(&g_real_glBufferStorage, nullptr, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_real_glBufferStorageEXT, nullptr, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_real_glNamedBufferStorage, nullptr, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_real_glBufferData, nullptr, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_real_glMapBufferRange, nullptr, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_real_glFlushMappedBufferRange, nullptr, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_real_glMultiDrawElementsIndirect, nullptr, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_real_glMultiDrawArraysIndirect, nullptr, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_real_glDrawElementsIndirect, nullptr, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_real_glDrawArraysIndirect, nullptr, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_real_glFinish, nullptr, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_real_glReadPixels, nullptr, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_real_glPixelStorei, nullptr, __ATOMIC_RELEASE);
         __atomic_store_n(&g_real_glClear, nullptr, __ATOMIC_RELEASE);
         __atomic_store_n(&g_real_glClearColor, nullptr, __ATOMIC_RELEASE);
         __atomic_store_n(&g_real_glViewport, nullptr, __ATOMIC_RELEASE);
         __atomic_store_n(&g_real_glFlush, nullptr, __ATOMIC_RELEASE);
         __atomic_store_n(&g_real_glGetError, nullptr, __ATOMIC_RELEASE);
-        g_real_glGetFloatv = nullptr;
-        g_real_glDispatchCompute = nullptr;
-        g_real_glMemoryBarrier = nullptr;
-        g_real_glBlitFramebuffer = nullptr;
-        g_real_glLineWidth = nullptr;
-        g_real_glPolygonOffset = nullptr;
+        __atomic_store_n(&g_real_glGetFloatv, nullptr, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_real_glDispatchCompute, nullptr, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_real_glMemoryBarrier, nullptr, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_real_glBlitFramebuffer, nullptr, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_real_glLineWidth, nullptr, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_real_glPolygonOffset, nullptr, __ATOMIC_RELEASE);
         g_real_glShaderSource = nullptr;
         g_real_glGetShaderiv = nullptr;
-        g_real_glInvalidateFramebuffer = nullptr;
+        __atomic_store_n(&g_real_glInvalidateFramebuffer, nullptr, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_real_glGetIntegerv, nullptr, __ATOMIC_RELEASE);
         __atomic_store_n(&g_real_glEnable, nullptr, __ATOMIC_RELEASE);
         __atomic_store_n(&g_real_glDisable, nullptr, __ATOMIC_RELEASE);
         __atomic_store_n(&g_real_glTexImage1D, nullptr, __ATOMIC_RELEASE);
@@ -552,7 +629,12 @@ void refresh_egl_handles() {
         __atomic_store_n(&g_real_glTexImage3D, nullptr, __ATOMIC_RELEASE);
         __atomic_store_n(&g_real_glGetTexLevelParameteriv, nullptr, __ATOMIC_RELEASE);
         __atomic_store_n(&g_real_glGetTexLevelParameterfv, nullptr, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_real_glBindFramebuffer, nullptr, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_real_glDeleteFramebuffers, nullptr, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_real_glPopAttrib, nullptr, __ATOMIC_RELEASE);
         __atomic_store_n(&g_backend_caps_probed, false, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_backend_is_desktop_gl, false, __ATOMIC_RELEASE);
+        __atomic_add_fetch(&g_gl_state_epoch, 1u, __ATOMIC_RELEASE);
 
         auto egpa = reinterpret_cast<PFNEGLGETPROCADDRESSPROC>(dlsym(handle, "eglGetProcAddress"));
         if (egpa && egpa != reinterpret_cast<PFNEGLGETPROCADDRESSPROC>(&eglGetProcAddress) &&
@@ -816,14 +898,32 @@ void resolve_sodium_gl_procs_locked() {
         g_real_glGetShaderiv = reinterpret_cast<PFNGLGETSHADERIVPROC>(resolve_real_gl_sym("glGetShaderiv"));
     }
     if (!g_real_glInvalidateFramebuffer) {
-        g_real_glInvalidateFramebuffer = reinterpret_cast<PFNGLINVALIDATEFRAMEBUFFERPROC>(
-            resolve_real_gl_sym("glInvalidateFramebuffer"));
+        __atomic_store_n(&g_real_glInvalidateFramebuffer,
+                         reinterpret_cast<PFNGLINVALIDATEFRAMEBUFFERPROC>(resolve_real_gl_sym("glInvalidateFramebuffer")),
+                         __ATOMIC_RELEASE);
+    }
+    if (!g_real_glBindFramebuffer) {
+        auto fn = reinterpret_cast<PFNGLBINDFRAMEBUFFERPROC>(resolve_real_gl_sym("glBindFramebuffer"));
+        if (fn && fn != reinterpret_cast<PFNGLBINDFRAMEBUFFERPROC>(&glBindFramebuffer) &&
+            fn != reinterpret_cast<PFNGLBINDFRAMEBUFFERPROC>(&libre_glBindFramebuffer)) {
+            __atomic_store_n(&g_real_glBindFramebuffer, fn, __ATOMIC_RELEASE);
+        }
+    }
+    if (!g_real_glDeleteFramebuffers) {
+        auto fn = reinterpret_cast<PFNGLDELETEFRAMEBUFFERSPROC>(resolve_real_gl_sym("glDeleteFramebuffers"));
+        if (fn && fn != reinterpret_cast<PFNGLDELETEFRAMEBUFFERSPROC>(&glDeleteFramebuffers) &&
+            fn != reinterpret_cast<PFNGLDELETEFRAMEBUFFERSPROC>(&libre_glDeleteFramebuffers)) {
+            __atomic_store_n(&g_real_glDeleteFramebuffers, fn, __ATOMIC_RELEASE);
+        }
     }
 
     if (!g_quirks_probed && (g_real_glGetString || g_real_eglGetProcAddress)) {
-        g_quirks_probed = true;
         const char* vendor = g_real_glGetString ? reinterpret_cast<const char*>(g_real_glGetString(kGlVendor)) : nullptr;
         const char* renderer = g_real_glGetString ? reinterpret_cast<const char*>(g_real_glGetString(kGlRenderer)) : nullptr;
+        if ((vendor && vendor[0] != '\0') || (renderer && renderer[0] != '\0')) {
+            g_quirks_probed = true;
+        }
+        __atomic_store_n(&g_allow_glfinish, is_truthy_env(getenv("LIBRE_ALLOW_GLFINISH")), __ATOMIC_RELEASE);
         uint32_t mods = __atomic_load_n(&active_perf_mods, __ATOMIC_ACQUIRE);
 
         bool has_storage_proc = (g_real_glBufferStorage != nullptr || g_real_glBufferStorageEXT != nullptr);
@@ -831,29 +931,52 @@ void resolve_sodium_gl_procs_locked() {
         bool has_mem_fd_proc = (resolve_real_gl_sym("glImportMemoryFdEXT") != nullptr ||
                                 resolve_real_gl_sym("glImportSemaphoreFdEXT") != nullptr);
 
-        if (!has_storage_proc) {
+        if (g_quirks_probed && !has_storage_proc) {
             g_allow_buffer_storage_ext = false;
             LOGW("Driver lacks glBufferStorage/glBufferStorageEXT; masking GL_ARB_buffer_storage");
         }
-        if (!has_mdi_proc) {
+        if (g_quirks_probed && !has_mdi_proc) {
             g_allow_mdi_ext = false;
             LOGW("Driver lacks MDI procs; masking GL_ARB_multi_draw_indirect");
         }
         g_allow_fd_interop_exts = has_mem_fd_proc || ((mods & MOD_VOXY) && !is_mobileglues_active());
 
-        if (is_truthy_env(getenv("LIBRE_SODIUM_EMULATE_MDI")) ||
-            (!g_real_glMultiDrawElementsIndirect && g_real_glDrawElementsIndirect)) {
-            g_quirk_emulate_mdi = true;
-        }
-        if (is_truthy_env(getenv("LIBRE_SODIUM_NO_COHERENT_MAP")) ||
-            (vendor && strcasestr(vendor, "ARM") != nullptr && renderer && strcasestr(renderer, "Zink") == nullptr)) {
-            g_quirk_strip_coherent_fallback = true;
-        }
+        bool emulate_mdi = is_truthy_env(getenv("LIBRE_SODIUM_EMULATE_MDI")) ||
+                           (!g_real_glMultiDrawElementsIndirect && g_real_glDrawElementsIndirect);
+        __atomic_store_n(&g_quirk_emulate_mdi, emulate_mdi, __ATOMIC_RELEASE);
+
+        bool strip_coherent = is_truthy_env(getenv("LIBRE_SODIUM_NO_COHERENT_MAP")) ||
+                              (vendor && strcasestr(vendor, "ARM") != nullptr && renderer && strcasestr(renderer, "Zink") == nullptr);
+        __atomic_store_n(&g_quirk_strip_coherent_fallback, strip_coherent, __ATOMIC_RELEASE);
+
         if ((vendor && strcasestr(vendor, "ARM") != nullptr) ||
             (renderer && (strcasestr(renderer, "Mali") != nullptr || strcasestr(renderer, "Immortalis") != nullptr))) {
-            g_is_mali_gpu = true;
+            __atomic_store_n(&g_is_mali_gpu, true, __ATOMIC_RELEASE);
+        }
+        if ((vendor && strcasestr(vendor, "Qualcomm") != nullptr) ||
+            (renderer && (strcasestr(renderer, "Adreno") != nullptr ||
+                          strcasestr(renderer, "Turnip") != nullptr ||
+                          strcasestr(renderer, "Freedreno") != nullptr))) {
+            __atomic_store_n(&g_is_adreno_gpu, true, __ATOMIC_RELEASE);
+        }
+        if ((vendor && strcasestr(vendor, "AMD") != nullptr) ||
+            (renderer && (strcasestr(renderer, "Xclipse") != nullptr || strcasestr(renderer, "Samsung") != nullptr))) {
+            __atomic_store_n(&g_is_xclipse_gpu, true, __ATOMIC_RELEASE);
         }
     }
+}
+
+template <typename FnPtr>
+FnPtr load_or_resolve_sodium_proc(FnPtr* slot) {
+    FnPtr fn = __atomic_load_n(slot, __ATOMIC_ACQUIRE);
+    if (__builtin_expect(fn != nullptr, 1)) {
+        return fn;
+    }
+    pthread_mutex_lock(&g_proc_mutex);
+    resolve_sodium_gl_procs_locked();
+    fn = __atomic_load_n(slot, __ATOMIC_ACQUIRE);
+    pthread_mutex_unlock(&g_proc_mutex);
+    return fn;
 }
 
 ptrdiff_t align_allocation_to_page(ptrdiff_t size) {
@@ -877,7 +1000,8 @@ GLbitfield sanitize_buffer_storage_flags(GLbitfield flags) {
     if ((flags & kGlMapCoherentBit) != 0 && (flags & kGlMapPersistentBit) == 0) {
         flags &= ~kGlMapCoherentBit;
     }
-    if (g_quirk_strip_coherent_fallback && (flags & kGlMapCoherentBit) != 0) {
+    if (__atomic_load_n(&g_quirk_strip_coherent_fallback, __ATOMIC_ACQUIRE) &&
+        (flags & kGlMapCoherentBit) != 0) {
         flags &= ~kGlMapCoherentBit;
     }
     return flags;
@@ -889,11 +1013,8 @@ void guarded_glBufferStorage(GLenum target, ptrdiff_t size, const void* data, GL
         return;
     }
 
-    pthread_mutex_lock(&g_proc_mutex);
-    resolve_sodium_gl_procs_locked();
-    PFNGLBUFFERSTORAGEPROC fn = g_real_glBufferStorage ? g_real_glBufferStorage : g_real_glBufferStorageEXT;
-    pthread_mutex_unlock(&g_proc_mutex);
-
+    PFNGLBUFFERSTORAGEPROC fn = load_or_resolve_sodium_proc(&g_real_glBufferStorage);
+    if (!fn) fn = load_or_resolve_sodium_proc(&g_real_glBufferStorageEXT);
     if (!fn) return;
 
     GLbitfield safe_flags = sanitize_buffer_storage_flags(flags);
@@ -908,11 +1029,7 @@ void guarded_glNamedBufferStorage(GLuint buffer, ptrdiff_t size, const void* dat
         return;
     }
 
-    pthread_mutex_lock(&g_proc_mutex);
-    resolve_sodium_gl_procs_locked();
-    PFNGLNAMEDBUFFERSTORAGEPROC fn = g_real_glNamedBufferStorage;
-    pthread_mutex_unlock(&g_proc_mutex);
-
+    PFNGLNAMEDBUFFERSTORAGEPROC fn = load_or_resolve_sodium_proc(&g_real_glNamedBufferStorage);
     if (!fn) return;
 
     GLbitfield safe_flags = sanitize_buffer_storage_flags(flags);
@@ -923,11 +1040,7 @@ void guarded_glNamedBufferStorage(GLuint buffer, ptrdiff_t size, const void* dat
 void guarded_glBufferData(GLenum target, ptrdiff_t size, const void* data, GLenum usage) {
     if (size < 0) return;
 
-    pthread_mutex_lock(&g_proc_mutex);
-    resolve_sodium_gl_procs_locked();
-    PFNGLBUFFERDATAPROC fn = g_real_glBufferData;
-    pthread_mutex_unlock(&g_proc_mutex);
-
+    PFNGLBUFFERDATAPROC fn = load_or_resolve_sodium_proc(&g_real_glBufferData);
     if (!fn) return;
 
     uint32_t mods = __atomic_load_n(&active_perf_mods, __ATOMIC_ACQUIRE);
@@ -941,18 +1054,15 @@ void guarded_glBufferData(GLenum target, ptrdiff_t size, const void* data, GLenu
 void* guarded_glMapBufferRange(GLenum target, ptrdiff_t offset, ptrdiff_t length, GLbitfield access) {
     if (offset < 0 || length <= 0) return nullptr;
 
-    pthread_mutex_lock(&g_proc_mutex);
-    resolve_sodium_gl_procs_locked();
-    PFNGLMAPBUFFERRANGEPROC fn = g_real_glMapBufferRange;
-    pthread_mutex_unlock(&g_proc_mutex);
-
+    PFNGLMAPBUFFERRANGEPROC fn = load_or_resolve_sodium_proc(&g_real_glMapBufferRange);
     if (!fn) return nullptr;
 
     GLbitfield safe_access = access;
     if ((safe_access & kGlMapCoherentBit) != 0 && (safe_access & kGlMapPersistentBit) == 0) {
         safe_access &= ~kGlMapCoherentBit;
     }
-    if (g_quirk_strip_coherent_fallback && (safe_access & kGlMapCoherentBit) != 0) {
+    if (__atomic_load_n(&g_quirk_strip_coherent_fallback, __ATOMIC_ACQUIRE) &&
+        (safe_access & kGlMapCoherentBit) != 0) {
         safe_access &= ~kGlMapCoherentBit;
         if ((safe_access & kGlMapWriteBit) != 0) {
             safe_access |= kGlMapFlushExplicitBit;
@@ -974,27 +1084,22 @@ void* guarded_glMapBufferRange(GLenum target, ptrdiff_t offset, ptrdiff_t length
 void guarded_glFlushMappedBufferRange(GLenum target, ptrdiff_t offset, ptrdiff_t length) {
     if (offset < 0 || length <= 0) return;
 
-    pthread_mutex_lock(&g_proc_mutex);
-    resolve_sodium_gl_procs_locked();
-    PFNGLFLUSHMAPPEDBUFFERRANGEPROC fn = g_real_glFlushMappedBufferRange;
-    pthread_mutex_unlock(&g_proc_mutex);
-
+    PFNGLFLUSHMAPPEDBUFFERRANGEPROC fn = load_or_resolve_sodium_proc(&g_real_glFlushMappedBufferRange);
     if (fn) {
         fn(target, offset, length);
     }
 }
 
 void guarded_glFinish(void) {
-    pthread_mutex_lock(&g_proc_mutex);
-    resolve_sodium_gl_procs_locked();
-    PFNGLFINISHPROC finish_fn = g_real_glFinish;
-    PFNGLFLUSHPROC flush_fn = g_real_glFlush;
-    pthread_mutex_unlock(&g_proc_mutex);
+    PFNGLFINISHPROC finish_fn = load_or_resolve_sodium_proc(&g_real_glFinish);
+    PFNGLFLUSHPROC flush_fn = __atomic_load_n(&g_real_glFlush, __ATOMIC_ACQUIRE);
 
     uint32_t mods = __atomic_load_n(&active_perf_mods, __ATOMIC_ACQUIRE);
-    if (((mods & (MOD_IMMEDIATELYFAST | MOD_SKINLAYERS3D)) != 0 || g_is_mali_gpu) &&
+    if (((mods & (MOD_IMMEDIATELYFAST | MOD_SKINLAYERS3D)) != 0 ||
+         __atomic_load_n(&g_is_mali_gpu, __ATOMIC_ACQUIRE)) &&
         (mods & MOD_FLASHBACK) == 0 &&
-        !is_truthy_env(getenv("LIBRE_ALLOW_GLFINISH"))) {
+        !__atomic_load_n(&g_allow_glfinish, __ATOMIC_ACQUIRE)) {
+        if (!flush_fn) flush_fn = load_or_resolve_sodium_proc(&g_real_glFlush);
         if (flush_fn) flush_fn();
         return;
     }
@@ -1002,15 +1107,23 @@ void guarded_glFinish(void) {
 }
 
 void tbdr_invalidate_default_depth_stencil() {
-    if (!g_is_mali_gpu) return;
-    pthread_mutex_lock(&g_proc_mutex);
-    resolve_sodium_gl_procs_locked();
-    PFNGLINVALIDATEFRAMEBUFFERPROC inv_fn = g_real_glInvalidateFramebuffer;
-    PFNGLGETINTEGERVPROC gi_fn = g_real_glGetIntegerv;
-    pthread_mutex_unlock(&g_proc_mutex);
-    if (!inv_fn || !gi_fn) return;
+    bool is_tbdr = (__atomic_load_n(&g_is_mali_gpu, __ATOMIC_ACQUIRE) ||
+                    __atomic_load_n(&g_is_adreno_gpu, __ATOMIC_ACQUIRE)) &&
+                   !__atomic_load_n(&g_is_xclipse_gpu, __ATOMIC_ACQUIRE);
+    if (!is_tbdr) return;
+
+    PFNGLINVALIDATEFRAMEBUFFERPROC inv_fn = load_or_resolve_sodium_proc(&g_real_glInvalidateFramebuffer);
+    if (!inv_fn) return;
+
     GLint draw_fbo = -1;
-    gi_fn(kGlDrawFramebufferBinding, &draw_fbo);
+    if (t_draw_fbo_tracked) {
+        draw_fbo = static_cast<GLint>(t_bound_draw_fbo);
+    } else {
+        PFNGLGETINTEGERVPROC gi_fn = load_or_resolve_sodium_proc(&g_real_glGetIntegerv);
+        if (gi_fn) {
+            gi_fn(kGlDrawFramebufferBinding, &draw_fbo);
+        }
+    }
     if (draw_fbo == 0) {
         static const GLenum kDiscardAttachments[2] = { kGlDepth, kGlStencil };
         inv_fn(kGlFramebuffer, 2, kDiscardAttachments);
@@ -1019,53 +1132,43 @@ void tbdr_invalidate_default_depth_stencil() {
 
 void guarded_glReadPixels(GLint x, GLint y, GLsizei width, GLsizei height,
                           GLenum format, GLenum type, void* pixels) {
-    pthread_mutex_lock(&g_proc_mutex);
-    resolve_sodium_gl_procs_locked();
-    PFNGLREADPIXELSPROC read_fn = g_real_glReadPixels;
-    PFNGLPIXELSTOREIPROC store_fn = g_real_glPixelStorei;
-    pthread_mutex_unlock(&g_proc_mutex);
-
+    PFNGLREADPIXELSPROC read_fn = load_or_resolve_sodium_proc(&g_real_glReadPixels);
     if (!read_fn) return;
 
     uint32_t mods = __atomic_load_n(&active_perf_mods, __ATOMIC_ACQUIRE);
-    if ((mods & MOD_FLASHBACK) && store_fn) {
-        store_fn(kGlPackAlignment, 1);
+    if (mods & MOD_FLASHBACK) {
+        PFNGLPIXELSTOREIPROC store_fn = load_or_resolve_sodium_proc(&g_real_glPixelStorei);
+        if (store_fn) store_fn(kGlPackAlignment, 1);
     }
     read_fn(x, y, width, height, format, type, pixels);
 }
 
 void guarded_glDispatchCompute(GLuint num_groups_x, GLuint num_groups_y, GLuint num_groups_z) {
-    pthread_mutex_lock(&g_proc_mutex);
-    resolve_sodium_gl_procs_locked();
-    PFNGLDISPATCHCOMPUTEPROC compute_fn = g_real_glDispatchCompute;
-    PFNGLMEMORYBARRIERPROC barrier_fn = g_real_glMemoryBarrier;
-    pthread_mutex_unlock(&g_proc_mutex);
-
+    PFNGLDISPATCHCOMPUTEPROC compute_fn = load_or_resolve_sodium_proc(&g_real_glDispatchCompute);
     if (!compute_fn) return;
     compute_fn(num_groups_x, num_groups_y, num_groups_z);
-    if ((LibreMobile_GetActiveCapabilities() & CAP_EXT_COMPUTE_EMULATION) && barrier_fn) {
-        barrier_fn(kGlShaderImageAccessBarrierBit |
-                   kGlTextureFetchBarrierBit |
-                   kGlBufferUpdateBarrierBit |
-                   kGlShaderStorageBarrierBit);
+    if (LibreMobile_GetActiveCapabilities() & CAP_EXT_COMPUTE_EMULATION) {
+        PFNGLMEMORYBARRIERPROC barrier_fn = load_or_resolve_sodium_proc(&g_real_glMemoryBarrier);
+        if (barrier_fn) {
+            barrier_fn(kGlShaderImageAccessBarrierBit |
+                       kGlTextureFetchBarrierBit |
+                       kGlBufferUpdateBarrierBit |
+                       kGlShaderStorageBarrierBit);
+        }
     }
 }
 
 void guarded_glBlitFramebuffer(GLint srcX0, GLint srcY0, GLint srcX1, GLint srcY1,
                                GLint dstX0, GLint dstY0, GLint dstX1, GLint dstY1,
                                GLbitfield mask, GLenum filter) {
-    pthread_mutex_lock(&g_proc_mutex);
-    resolve_sodium_gl_procs_locked();
-    PFNGLBLITFRAMEBUFFERPROC blit_fn = g_real_glBlitFramebuffer;
-    PFNGLGETERRORPROC err_fn = g_real_glGetError;
-    pthread_mutex_unlock(&g_proc_mutex);
-
+    PFNGLBLITFRAMEBUFFERPROC blit_fn = load_or_resolve_sodium_proc(&g_real_glBlitFramebuffer);
     if (!blit_fn) return;
     if ((LibreMobile_GetActiveCapabilities() & CAP_FBO_BLIT_MULTISAMPLE_FALLBACK) == 0) {
         blit_fn(srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1, dstY1, mask, filter);
         return;
     }
 
+    PFNGLGETERRORPROC err_fn = load_or_resolve_sodium_proc(&g_real_glGetError);
     if (err_fn) {
         for (int tries = 0; tries < 16 && err_fn() != kGlNoError; ++tries) {}
     }
@@ -1091,14 +1194,10 @@ void guarded_glBlitFramebuffer(GLint srcX0, GLint srcY0, GLint srcX1, GLint srcY
 }
 
 void guarded_glLineWidth(GLfloat width) {
-    pthread_mutex_lock(&g_proc_mutex);
-    resolve_sodium_gl_procs_locked();
-    PFNGLLINEWIDTHPROC line_fn = g_real_glLineWidth;
-    PFNGLGETFLOATVPROC getf_fn = g_real_glGetFloatv;
-    pthread_mutex_unlock(&g_proc_mutex);
-
+    PFNGLLINEWIDTHPROC line_fn = load_or_resolve_sodium_proc(&g_real_glLineWidth);
     if (!line_fn) return;
     if (LibreMobile_GetActiveCapabilities() & CAP_IMMEDIATE_MODE_LINE_SMOOTH) {
+        PFNGLGETFLOATVPROC getf_fn = load_or_resolve_sodium_proc(&g_real_glGetFloatv);
         GLfloat clamped = (width > 0.0f) ? width : 1.0f;
         GLfloat range[2] = {1.0f, 1.0f};
         if (getf_fn) {
@@ -1115,11 +1214,7 @@ void guarded_glLineWidth(GLfloat width) {
 }
 
 void guarded_glPolygonOffset(GLfloat factor, GLfloat units) {
-    pthread_mutex_lock(&g_proc_mutex);
-    resolve_sodium_gl_procs_locked();
-    PFNGLPOLYGONOFFSETPROC poly_fn = g_real_glPolygonOffset;
-    pthread_mutex_unlock(&g_proc_mutex);
-
+    PFNGLPOLYGONOFFSETPROC poly_fn = load_or_resolve_sodium_proc(&g_real_glPolygonOffset);
     if (!poly_fn) return;
     if (LibreMobile_GetActiveCapabilities() & CAP_POLYGON_OFFSET_FIX) {
         if (units != 0.0f && fabsf(units) < 2.0f) {
@@ -1133,18 +1228,15 @@ void guarded_glMultiDrawElementsIndirect(GLenum mode, GLenum type, const void* i
                                          GLsizei drawcount, GLsizei stride) {
     if (drawcount <= 0 || stride < 0) return;
 
-    pthread_mutex_lock(&g_proc_mutex);
-    resolve_sodium_gl_procs_locked();
-    PFNGLMULTIDRAWELEMENTSINDIRECTPROC mdi_fn = g_real_glMultiDrawElementsIndirect;
-    PFNGLDRAWELEMENTSINDIRECTPROC single_fn = g_real_glDrawElementsIndirect;
-    bool emulate = g_quirk_emulate_mdi;
-    pthread_mutex_unlock(&g_proc_mutex);
+    PFNGLMULTIDRAWELEMENTSINDIRECTPROC mdi_fn = load_or_resolve_sodium_proc(&g_real_glMultiDrawElementsIndirect);
+    bool emulate = __atomic_load_n(&g_quirk_emulate_mdi, __ATOMIC_ACQUIRE);
 
     GLsizei eff_stride = (stride == 0) ? static_cast<GLsizei>(kDrawElementsIndirectCmdSize) : stride;
     if (mdi_fn && !emulate) {
         mdi_fn(mode, type, indirect, drawcount, eff_stride);
         return;
     }
+    PFNGLDRAWELEMENTSINDIRECTPROC single_fn = load_or_resolve_sodium_proc(&g_real_glDrawElementsIndirect);
     if (single_fn) {
         uintptr_t base = reinterpret_cast<uintptr_t>(indirect);
         for (GLsizei i = 0; i < drawcount; ++i) {
@@ -1157,18 +1249,15 @@ void guarded_glMultiDrawArraysIndirect(GLenum mode, const void* indirect,
                                        GLsizei drawcount, GLsizei stride) {
     if (drawcount <= 0 || stride < 0) return;
 
-    pthread_mutex_lock(&g_proc_mutex);
-    resolve_sodium_gl_procs_locked();
-    PFNGLMULTIDRAWARRAYSINDIRECTPROC mdi_fn = g_real_glMultiDrawArraysIndirect;
-    PFNGLDRAWARRAYSINDIRECTPROC single_fn = g_real_glDrawArraysIndirect;
-    bool emulate = g_quirk_emulate_mdi;
-    pthread_mutex_unlock(&g_proc_mutex);
+    PFNGLMULTIDRAWARRAYSINDIRECTPROC mdi_fn = load_or_resolve_sodium_proc(&g_real_glMultiDrawArraysIndirect);
+    bool emulate = __atomic_load_n(&g_quirk_emulate_mdi, __ATOMIC_ACQUIRE);
 
     GLsizei eff_stride = (stride == 0) ? static_cast<GLsizei>(kDrawArraysIndirectCmdSize) : stride;
     if (mdi_fn && !emulate) {
         mdi_fn(mode, indirect, drawcount, eff_stride);
         return;
     }
+    PFNGLDRAWARRAYSINDIRECTPROC single_fn = load_or_resolve_sodium_proc(&g_real_glDrawArraysIndirect);
     if (single_fn) {
         uintptr_t base = reinterpret_cast<uintptr_t>(indirect);
         for (GLsizei i = 0; i < drawcount; ++i) {
@@ -1358,6 +1447,7 @@ GlBackendCaps get_backend_caps() {
     }
 
     g_backend_caps = caps;
+    __atomic_store_n(&g_backend_is_desktop_gl, caps.is_desktop_gl, __ATOMIC_RELEASE);
     __atomic_store_n(&g_backend_caps_probed, true, __ATOMIC_RELEASE);
     pthread_mutex_unlock(&g_gl_state_mutex);
     return caps;
@@ -1413,9 +1503,21 @@ PFNGLDISABLEPROC resolve_real_glDisable() {
 void handle_gl_cap_toggle(GLenum cap, bool enable) {
     if (is_vulkanmod_bypass_active()) return;
 
+    const int bit = cap_shadow_bit(cap);
+    uint32_t bit_mask = 0;
+    if (bit >= 0) {
+        sync_cap_shadow_epoch();
+        bit_mask = (1u << static_cast<unsigned int>(bit));
+        if ((t_cap_known & bit_mask) != 0 &&
+            (((t_cap_enabled & bit_mask) != 0) == enable)) {
+            return;
+        }
+    }
+
     auto real_fn = enable ? resolve_real_glEnable() : resolve_real_glDisable();
     const GlBackendCaps caps = get_backend_caps();
 
+    bool forwarded = false;
     switch (cap) {
         // Core GLES 3.0+ & Desktop GL capabilities
         case kGlBlend:
@@ -1430,33 +1532,49 @@ void handle_gl_cap_toggle(GLenum cap, bool enable) {
         case kGlSampleMask:
         case kGlScissorTest:
         case kGlStencilTest:
-            if (real_fn) real_fn(cap);
-            return;
+            if (real_fn) {
+                real_fn(cap);
+                forwarded = true;
+            }
+            break;
 
         // Map desktop GL_PRIMITIVE_RESTART cleanly on GLES
         case kGlPrimitiveRestart:
             if (real_fn) {
                 real_fn(caps.is_desktop_gl ? kGlPrimitiveRestart : kGlPrimitiveRestartFixedIndex);
+                forwarded = true;
             }
-            return;
+            break;
 
         // Extension/version-gated capabilities
         case kGlDebugOutput:
         case kGlDebugOutputSynchronous:
-            if (caps.has_khr_debug && real_fn) real_fn(cap);
-            return;
+            if (caps.has_khr_debug && real_fn) {
+                real_fn(cap);
+                forwarded = true;
+            }
+            break;
 
         case kGlSampleShading:
-            if (caps.has_sample_shading && real_fn) real_fn(cap);
-            return;
+            if (caps.has_sample_shading && real_fn) {
+                real_fn(cap);
+                forwarded = true;
+            }
+            break;
 
         case kGlFramebufferSrgb:
-            if (caps.has_srgb_write_ctrl && real_fn) real_fn(cap);
-            return;
+            if (caps.has_srgb_write_ctrl && real_fn) {
+                real_fn(cap);
+                forwarded = true;
+            }
+            break;
 
         case kGlDepthClamp:
-            if (caps.has_depth_clamp && real_fn) real_fn(cap);
-            return;
+            if (caps.has_depth_clamp && real_fn) {
+                real_fn(cap);
+                forwarded = true;
+            }
+            break;
 
         case kGlClipDistance0:
         case kGlClipDistance1:
@@ -1466,8 +1584,11 @@ void handle_gl_cap_toggle(GLenum cap, bool enable) {
         case kGlClipDistance5:
         case kGlClipDistance6:
         case kGlClipDistance7:
-            if (caps.has_clip_cull_dist && real_fn) real_fn(cap);
-            return;
+            if (caps.has_clip_cull_dist && real_fn) {
+                real_fn(cap);
+                forwarded = true;
+            }
+            break;
 
         // Desktop-only capabilities (clean no-op on GLES)
         case kGlMultisample:
@@ -1478,8 +1599,11 @@ void handle_gl_cap_toggle(GLenum cap, bool enable) {
         case kGlPolygonOffsetPoint:
         case kGlPolygonOffsetLine:
         case kGlSampleAlphaToOne:
-            if (caps.is_desktop_gl && real_fn) real_fn(cap);
-            return;
+            if (caps.is_desktop_gl && real_fn) {
+                real_fn(cap);
+                forwarded = true;
+            }
+            break;
 
         // Legacy fixed-function no-op capabilities
         case kGlPointSmooth:
@@ -1491,11 +1615,17 @@ void handle_gl_cap_toggle(GLenum cap, bool enable) {
         case kGlColorMaterial:
         case kGlNormalize:
         case kGlRescaleNormal:
-            return;
+            break;
 
         default:
             log_unhandled_cap_once(cap, enable);
             return;
+    }
+
+    if (bit >= 0 && (forwarded || real_fn != nullptr)) {
+        t_cap_known |= bit_mask;
+        if (enable) t_cap_enabled |= bit_mask;
+        else t_cap_enabled &= ~bit_mask;
     }
 }
 
@@ -1694,12 +1824,19 @@ void configure_sodium_gl_backend(int isAdreno, int isMali, int isXclipse) {
     }
     setenv("glsl_zero_init", "false", 0);
     setenv("mesa_glthread", is_truthy_env(getenv("LIBRE_GLTHREAD")) ? "true" : "false", 0);
+    const char* default_cache_size = (isXclipse && !use_mobileglues) ? "1024M" : "512M";
     setenv("MESA_DISK_CACHE_SINGLE_FILE", "1", 0);
-    setenv("MESA_SHADER_CACHE_MAX_SIZE", "512M", 0);
-    setenv("MESA_GLSL_CACHE_MAX_SIZE", "512M", 0);
+    setenv("MESA_SHADER_CACHE_MAX_SIZE", default_cache_size, 0);
+    setenv("MESA_GLSL_CACHE_MAX_SIZE", default_cache_size, 0);
     setenv("MESA_SHADER_CACHE_DISABLE", "false", 0);
     if (isMali) {
-        g_is_mali_gpu = true;
+        __atomic_store_n(&g_is_mali_gpu, true, __ATOMIC_RELEASE);
+    }
+    if (isAdreno) {
+        __atomic_store_n(&g_is_adreno_gpu, true, __ATOMIC_RELEASE);
+    }
+    if (isXclipse) {
+        __atomic_store_n(&g_is_xclipse_gpu, true, __ATOMIC_RELEASE);
     }
     setenv("vblank_mode", "0", 0);
     setenv("LIBRE_UNCAPPED_FPS", "1", 0);
@@ -1745,7 +1882,8 @@ void configure_sodium_gl_backend(int isAdreno, int isMali, int isXclipse) {
     if (isMali && !use_mobileglues) {
         setenv("ZINK_DEBUG", "compact", 0);
     } else if (isXclipse && !use_mobileglues) {
-        setenv("RADV_DEBUG", "nocompact", 0);
+        unsetenv("ZINK_DEBUG");
+        unsetenv("RADV_DEBUG");
     }
 }
 
@@ -2096,6 +2234,81 @@ LIBRE_EXPORT void glGetTexLevelParameterfv(unsigned int target, int level,
     libre_glGetTexLevelParameterfv(target, level, pname, params);
 }
 
+LIBRE_EXPORT void libre_glBindFramebuffer(unsigned int target, unsigned int framebuffer) {
+    auto fn = __atomic_load_n(&libre::g_real_glBindFramebuffer, __ATOMIC_ACQUIRE);
+    if (!fn) {
+        libre::init_gl_subsystem_if_needed();
+        libre::refresh_egl_handles();
+        auto resolved = reinterpret_cast<libre::PFNGLBINDFRAMEBUFFERPROC>(
+            libre::resolve_real_gl_sym("glBindFramebuffer"));
+        if (resolved && resolved != &glBindFramebuffer && resolved != &libre_glBindFramebuffer) {
+            __atomic_store_n(&libre::g_real_glBindFramebuffer, resolved, __ATOMIC_RELEASE);
+            fn = resolved;
+        }
+    }
+    if (fn) {
+        if (target == libre::kGlFramebuffer || target == libre::kGlDrawFramebuffer) {
+            libre::t_bound_draw_fbo = framebuffer;
+            libre::t_draw_fbo_tracked = true;
+        }
+        fn(target, framebuffer);
+    }
+}
+
+LIBRE_EXPORT void glBindFramebuffer(unsigned int target, unsigned int framebuffer) {
+    libre_glBindFramebuffer(target, framebuffer);
+}
+
+LIBRE_EXPORT void libre_glDeleteFramebuffers(int n, const unsigned int* framebuffers) {
+    auto fn = __atomic_load_n(&libre::g_real_glDeleteFramebuffers, __ATOMIC_ACQUIRE);
+    if (!fn) {
+        libre::init_gl_subsystem_if_needed();
+        libre::refresh_egl_handles();
+        auto resolved = reinterpret_cast<libre::PFNGLDELETEFRAMEBUFFERSPROC>(
+            libre::resolve_real_gl_sym("glDeleteFramebuffers"));
+        if (resolved && resolved != &glDeleteFramebuffers && resolved != &libre_glDeleteFramebuffers) {
+            __atomic_store_n(&libre::g_real_glDeleteFramebuffers, resolved, __ATOMIC_RELEASE);
+            fn = resolved;
+        }
+    }
+    if (fn) {
+        if (libre::t_draw_fbo_tracked && libre::t_bound_draw_fbo != 0 && framebuffers && n > 0) {
+            for (int i = 0; i < n; ++i) {
+                if (framebuffers[i] == libre::t_bound_draw_fbo) {
+                    libre::t_bound_draw_fbo = 0;
+                    break;
+                }
+            }
+        }
+        fn(n, framebuffers);
+    }
+}
+
+LIBRE_EXPORT void glDeleteFramebuffers(int n, const unsigned int* framebuffers) {
+    libre_glDeleteFramebuffers(n, framebuffers);
+}
+
+LIBRE_EXPORT void libre_glPopAttrib(void) {
+    libre::t_cap_known = 0;
+    libre::t_cap_enabled = 0;
+    auto fn = __atomic_load_n(&libre::g_real_glPopAttrib, __ATOMIC_ACQUIRE);
+    if (!fn) {
+        libre::init_gl_subsystem_if_needed();
+        libre::refresh_egl_handles();
+        auto resolved = reinterpret_cast<libre::PFNGLPOPATTRIBPROC>(
+            libre::resolve_real_gl_sym("glPopAttrib"));
+        if (resolved && resolved != &glPopAttrib && resolved != &libre_glPopAttrib) {
+            __atomic_store_n(&libre::g_real_glPopAttrib, resolved, __ATOMIC_RELEASE);
+            fn = resolved;
+        }
+    }
+    if (fn) fn();
+}
+
+LIBRE_EXPORT void glPopAttrib(void) {
+    libre_glPopAttrib();
+}
+
 LIBRE_EXPORT void libre_glShaderSource(unsigned int shader, int count, const char* const* string, const int* length) {
     libre::init_gl_subsystem_if_needed();
     libre::refresh_egl_handles();
@@ -2246,6 +2459,16 @@ LIBRE_EXPORT void* libre_eglGetProcAddress(const char* procname) {
     }
     if (strcmp(procname, "glGetTexLevelParameterfv") == 0) {
         return reinterpret_cast<void*>(&libre_glGetTexLevelParameterfv);
+    }
+    if (strcmp(procname, "glBindFramebuffer") == 0) {
+        return reinterpret_cast<void*>(&libre_glBindFramebuffer);
+    }
+    if (strcmp(procname, "glDeleteFramebuffers") == 0 ||
+        strcmp(procname, "glDeleteFramebuffersEXT") == 0) {
+        return reinterpret_cast<void*>(&libre_glDeleteFramebuffers);
+    }
+    if (strcmp(procname, "glPopAttrib") == 0) {
+        return reinterpret_cast<void*>(&libre_glPopAttrib);
     }
     if (strcmp(procname, "glBufferStorage") == 0 || strcmp(procname, "glBufferStorageEXT") == 0) {
         pthread_mutex_lock(&libre::g_proc_mutex);
@@ -2567,7 +2790,15 @@ LIBRE_EXPORT EGLBoolean eglDestroyContext(EGLDisplay dpy, EGLContext ctx) {
 
 LIBRE_EXPORT EGLBoolean eglMakeCurrent(EGLDisplay dpy, EGLSurface draw, EGLSurface read, EGLContext ctx) {
     auto fn = libre::resolve_egl_entry("eglMakeCurrent", reinterpret_cast<libre::PFNEGLMAKECURRENTPROC>(&eglMakeCurrent));
-    return fn ? fn(dpy, draw, read, ctx) : EGL_FALSE;
+    EGLBoolean ok = fn ? fn(dpy, draw, read, ctx) : EGL_FALSE;
+    if (ok) {
+        __atomic_add_fetch(&libre::g_gl_state_epoch, 1u, __ATOMIC_RELEASE);
+        libre::t_cap_known = 0;
+        libre::t_cap_enabled = 0;
+        libre::t_draw_fbo_tracked = false;
+        libre::t_bound_draw_fbo = 0;
+    }
+    return ok;
 }
 
 LIBRE_EXPORT EGLContext eglGetCurrentContext(void) {

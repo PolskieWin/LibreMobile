@@ -35,6 +35,7 @@ void apply_c2me_and_culling_affinity();
 void apply_e4mc_tuning();
 void make_big_core_affine();
 void report_adpf_swap_internal();
+void stop_background_affinity_worker();
 size_t get_system_page_size();
 
 void configure_sodium_gl_backend(int isAdreno, int isMali, int isXclipse);

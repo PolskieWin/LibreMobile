@@ -15,11 +15,15 @@ namespace libre {
 
 namespace {
 
+constexpr size_t kMaxPrewarmBytes = 128u * 1024u * 1024u;
+
 std::atomic<bool> g_prewarm_started{false};
 std::atomic<bool> g_prewarm_stop{false};
+size_t g_prewarmed_bytes = 0;
 
 void warm_file_ro(const char* path) {
-    if (!path || g_prewarm_stop.load(std::memory_order_acquire)) return;
+    if (!path || g_prewarm_stop.load(std::memory_order_acquire) ||
+        g_prewarmed_bytes >= kMaxPrewarmBytes) return;
 
     struct stat st{};
     if (stat(path, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0) {
@@ -29,17 +33,27 @@ void warm_file_ro(const char* path) {
     int fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return;
 
+    size_t remaining = kMaxPrewarmBytes - g_prewarmed_bytes;
+    size_t to_read = (static_cast<size_t>(st.st_size) < remaining)
+                         ? static_cast<size_t>(st.st_size)
+                         : remaining;
+
 #ifdef POSIX_FADV_WILLNEED
-    (void)posix_fadvise(fd, 0, st.st_size, POSIX_FADV_WILLNEED);
+    (void)posix_fadvise(fd, 0, static_cast<off_t>(to_read), POSIX_FADV_WILLNEED);
 #endif
 
     // Sequential 64 KB read loop ensures pages are actually resident even on kernels ignoring fadvise
     alignas(16) static unsigned char s_read_buf[65536];
-    for (;;) {
+    size_t read_total = 0;
+    while (read_total < to_read) {
         if (g_prewarm_stop.load(std::memory_order_acquire)) break;
-        ssize_t n = read(fd, s_read_buf, sizeof(s_read_buf));
+        size_t chunk = to_read - read_total;
+        if (chunk > sizeof(s_read_buf)) chunk = sizeof(s_read_buf);
+        ssize_t n = read(fd, s_read_buf, chunk);
         if (n <= 0) break;
+        read_total += static_cast<size_t>(n);
     }
+    g_prewarmed_bytes += read_total;
     close(fd);
 }
 
@@ -107,14 +121,30 @@ void* prewarm_worker(void*) {
         }
     }
 
-    if (!g_prewarm_stop.load(std::memory_order_acquire)) {
+    if (!g_prewarm_stop.load(std::memory_order_acquire) && g_prewarmed_bytes < kMaxPrewarmBytes) {
+        const char* glsl_dir = getenv("MESA_GLSL_CACHE_DIR");
+        if (glsl_dir && glsl_dir[0] != '\0' &&
+            (!explicit_dir || strcmp(glsl_dir, explicit_dir) != 0)) {
+            struct stat st{};
+            if (stat(glsl_dir, &st) == 0) {
+                if (S_ISREG(st.st_mode)) {
+                    warm_file_ro(glsl_dir);
+                } else if (S_ISDIR(st.st_mode)) {
+                    warm_cache_dir(glsl_dir);
+                    try_warm_base_dir(glsl_dir);
+                }
+            }
+        }
+    }
+
+    if (!g_prewarm_stop.load(std::memory_order_acquire) && g_prewarmed_bytes < kMaxPrewarmBytes) {
         const char* xdg = getenv("XDG_CACHE_HOME");
         if (xdg && xdg[0] != '\0') {
             try_warm_base_dir(xdg);
         }
     }
 
-    if (!g_prewarm_stop.load(std::memory_order_acquire)) {
+    if (!g_prewarm_stop.load(std::memory_order_acquire) && g_prewarmed_bytes < kMaxPrewarmBytes) {
         const char* home = getenv("HOME");
         if (home && home[0] != '\0') {
             char home_cache[PATH_MAX];
@@ -137,6 +167,7 @@ void start_shader_cache_prewarm() {
         return;
     }
     g_prewarm_stop.store(false, std::memory_order_release);
+    g_prewarmed_bytes = 0;
 
     pthread_attr_t attr;
     if (pthread_attr_init(&attr) != 0) {

@@ -1085,7 +1085,8 @@ int prepare_vulkanmod_fastpath(int isAdreno, int isMali, int isXclipse, bool exp
     } else if (isXclipse) {
         unsetenv("FD_DEV_FEATURES");
         unsetenv("TU_DEBUG");
-        setenv("RADV_DEBUG", "nocompact", 0);
+        unsetenv("ZINK_DEBUG");
+        unsetenv("RADV_DEBUG");
         setenv("MESA_VK_WSI_PRESENT_MODE", force_fifo ? "fifo" : "mailbox", force_fifo ? 1 : 0);
     } else {
         unsetenv("FD_DEV_FEATURES");
